@@ -36,15 +36,6 @@ def image_halves(hkl, image_id, num_images):
     return torch.bitwise_and(torch.bitwise_right_shift(mixed, 31), 1)
 
 
-def shell_bins(q, nbins):
-    """Equal-count shells by q = 1/d², as an index per reflection; and the shells' mean q."""
-    order = np.argsort(q)
-    b = np.empty(len(q), dtype=int)
-    b[order] = np.minimum(np.arange(len(q)) * nbins // max(len(q), 1), nbins - 1)
-    centers = np.array([q[b == k].mean() if np.any(b == k) else np.nan for k in range(nbins)])
-    return b, centers
-
-
 class OnlineMerge(torch.nn.Module):
     def __init__(self, rac, steps_per_epoch, nbins=20):
         super().__init__()
@@ -124,54 +115,14 @@ class OnlineMerge(torch.nn.Module):
         with np.errstate(invalid='ignore', divide='ignore'):
             return np.where(s0 > 0., s1 / s0, np.nan)
 
-    def shells(self, asu_id):
+    def shells(self, asu_id, dmin=None, seen=None, counts=None):
         """
-        Per-shell CC½, CC*, the signal fraction w = CC*² and CCanom½ for one ASU, as a dict of arrays.
+        Per-shell CC½, CC*, the signal fraction w = CC*², CCanom½, completeness and (given `counts`, observations per
+        reflection) multiplicity for one ASU, as a dict of arrays (see `abismal.merging.statistics.shell_table`).
+        `seen` defaults to the reflections in the merge.
         """
-        rac = self.rac
-        sel = np.asarray(rac.asu_id.cpu()) == asu_id
-        q = 1. / np.asarray(rac.dHKL.cpu(), dtype=float) ** 2
-        h = self.half_means()
-        both = sel & np.isfinite(h).all(0)
-        idx = np.flatnonzero(both)
-        b, _ = shell_bins(q[idx], self.nbins)
-        cc = np.full(self.nbins, np.nan)
-        n = np.zeros(self.nbins, dtype=int)
-        dmax = np.full(self.nbins, np.nan)
-        dmin = np.full(self.nbins, np.nan)
-        for k in range(self.nbins):
-            r = idx[b == k]
-            n[k] = len(r)
-            if len(r) > 2:
-                cc[k] = np.corrcoef(h[0, r], h[1, r])[0, 1]
-                dmax[k] = 1. / np.sqrt(q[r].min())
-                dmin[k] = 1. / np.sqrt(q[r].max())
-        ccc = np.clip(cc, 0., 1.)
-        w = 2. * ccc / (1. + ccc)
-        ccstar = np.sqrt(w)
-        ccanom, nanom = self._anomalous_shells(asu_id, h, q, idx, b)
-        return dict(dmax=dmax, dmin=dmin, n=n, cchalf=cc, ccstar=ccstar, w=w, ccanomhalf=ccanom, n_anom=nanom)
-
-    def _anomalous_shells(self, asu_id, h, q, idx, b):
-        """CC½ of the anomalous differences per shell (acentric Friedel pairs with both halves), NaN if not anomalous."""
-        rasu = self.rac.reciprocal_asus[asu_id]
-        out = np.full(self.nbins, np.nan)
-        nout = np.zeros(self.nbins, dtype=int)
-        if not getattr(rasu, 'anomalous', False):
-            return out, nout
-        dev = self.rac.Hunique.device
-        ids = self.rac._miller_ids(torch.full((len(idx), 1), asu_id, device=dev),
-                                   -self.rac.Hunique[torch.as_tensor(idx, device=dev)]).cpu().numpy()
-        mate = np.full(len(q), -1)
-        mate[idx] = ids
-        for k in range(self.nbins):
-            r = idx[b == k]
-            m = mate[r]
-            keep = (m > r) & np.isin(m, idx)       # each pair once, both members with both halves
-            r, m = r[keep], m[keep]
-            nout[k] = len(r)
-            if len(r) > 2:
-                d0 = h[0, r] - h[0, m]
-                d1 = h[1, r] - h[1, m]
-                out[k] = np.corrcoef(d0, d1)[0, 1]
-        return out, nout
+        from abismal.merging.statistics import shell_table
+        if seen is None:
+            seen = self.s0.sum(0) > 0
+        return shell_table(self.rac, asu_id, seen, nbins=self.nbins, dmin=dmin, counts=counts,
+                           halves=self.half_means())

@@ -89,6 +89,17 @@ def test_finds_torchref_result_directories(tmp_path):
     assert "torchref_0_asu_0_epoch_1" in found
 
 
+def test_finds_the_final_outputs(tmp_path):
+    """The CC1/2-cut final merge, its refinement and the per-epoch shell tables go too, or the
+    next run's viewer would open on the last run's final model."""
+    (tmp_path / "torchref_0_asu_0_final").mkdir()
+    for f in ("asu_0_final.mtz", "asu_0_epoch_1_cchalf.csv", "asu_0_epoch_1_completeness.csv"):
+        (tmp_path / f).write_text("x")
+    found = {os.path.basename(p) for p in find_abismal_outputs(tmp_path)}
+    assert {"torchref_0_asu_0_final", "asu_0_final.mtz", "asu_0_epoch_1_cchalf.csv",
+            "asu_0_epoch_1_completeness.csv"} <= found
+
+
 def test_a_users_own_torchref_directory_is_not_swept_up(tmp_path):
     """--torchref-pdb points at the user's own models, so a directory named after them
     beside out_dir is an ordinary thing to have. Hence the torchref pattern is the full

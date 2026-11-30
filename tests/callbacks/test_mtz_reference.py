@@ -48,3 +48,68 @@ def test_a_reference_sharing_no_reflections_leaves_the_data_as_it_is():
     reference = merged.iloc[:0].copy()
     out = _saver(reference).reindex_dataset(merged.copy(), anomalous=False)
     assert out.index.equals(merged.index)
+
+
+def _trained_saver(tmp_path, *flags, final_cchalf=0.3):
+    import torch
+    from abismal import tracking
+    from model_helpers import build_cli_model, synthetic_batch
+    model, args = build_cli_model(*flags)
+    batch = synthetic_batch(model, num_images=6, refls_per_image=40).map(torch.as_tensor)
+    model.train()
+    for _ in range(3):
+        with tracking.track():
+            model(batch, training=True)
+    saver = MtzSaver(str(tmp_path), dmin=4., final_cchalf=final_cchalf)
+    saver.model = model
+    return saver
+
+
+def test_each_epoch_writes_completeness_and_logs_it(tmp_path, caplog):
+    import logging
+    import pandas as pd
+    saver = _trained_saver(tmp_path)
+    with caplog.at_level(logging.INFO, logger='abismal.callbacks.mtz'):
+        saver.on_epoch_end(0)
+    t = pd.read_csv(tmp_path / 'asu_0_epoch_1_cchalf.csv')
+    for k in ('completeness', 'n_possible', 'n_obs', 'multiplicity', 'cchalf'):
+        assert k in t.columns
+    assert 0 < t['completeness'].max() <= 1
+    assert 'Epoch 1, ASU 0' in caplog.text and 'completeness' in caplog.text
+
+
+def test_without_the_online_merge_completeness_is_still_written(tmp_path):
+    saver = _trained_saver(tmp_path, "--no-online-merge")
+    saver.on_epoch_end(0)
+    assert (tmp_path / 'asu_0_epoch_1_completeness.csv').exists()
+    saver.on_train_end()
+    assert (tmp_path / 'asu_0_final.mtz').exists()        # written, but not cut
+
+
+def test_the_final_output_is_cut_where_cchalf_falls(tmp_path, monkeypatch):
+    saver = _trained_saver(tmp_path)
+    saver.on_epoch_end(0)
+    monkeypatch.setattr(MtzSaver, 'final_dmin', lambda self, asu_id: (5., 'cut at 5.00 A'))
+    saver.on_train_end()
+    final = rs.read_mtz(str(tmp_path / 'asu_0_final.mtz'))
+    epoch = rs.read_mtz(str(tmp_path / 'asu_0_epoch_1.mtz'))
+    assert final.compute_dHKL()['dHKL'].min() >= 5.
+    assert epoch.compute_dHKL()['dHKL'].min() < 5.
+
+
+def test_final_dmin_reads_the_cchalf_table(tmp_path, monkeypatch):
+    saver = _trained_saver(tmp_path)
+    table = dict(dmax=np.array([20., 6., 5.]), dmin=np.array([6., 5., 4.]), cchalf=np.array([0.9, 0.5, 0.1]))
+    monkeypatch.setattr(MtzSaver, 'shell_table', lambda self, asu_id: table)
+    d, why = saver.final_dmin(0)
+    assert 4. < d < 6. and 'cut at' in why
+    table['cchalf'] = np.array([0.2, 0.1, 0.0])
+    assert saver.final_dmin(0)[0] is None
+    table['cchalf'] = np.array([0.9, 0.8, 0.7])
+    assert saver.final_dmin(0)[0] is None
+
+
+def test_final_cchalf_zero_writes_no_final_output(tmp_path):
+    saver = _trained_saver(tmp_path, final_cchalf=0.)
+    saver.on_train_end()
+    assert not (tmp_path / 'asu_0_final.mtz').exists()

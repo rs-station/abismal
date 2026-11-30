@@ -63,6 +63,18 @@ args_and_kwargs=(
 
     (
         (
+            "--final-cchalf",
+        ),{
+            "type": float,
+            "default": 0.3,
+            "help": "After training, also write asu_*_final.mtz, cut at the resolution where the online merge's CC1/2 "
+                    "first falls below this value (interpolated between shells), and refine it if torchref is in use. "
+                    "Default 0.3. 0 turns this off. Needs the online merge; without it the final output is not cut.",
+        }
+    ),
+
+    (
+        (
             "--separate",
         ),{
         "help": "Merge the contents of each input file into a separate output file. ",

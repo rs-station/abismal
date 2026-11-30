@@ -59,6 +59,7 @@ class TorchRefRunner(Callback):
         # Epoch whose refinement the overlap guard skipped, if that skip is
         # still the most recent one. on_train_end refines it. See there.
         self._skipped_final_epoch = None
+        self._train_start = float('inf')
 
         if not exists(self.output_directory):
             mkdir(output_directory)
@@ -96,26 +97,43 @@ class TorchRefRunner(Callback):
         self.processes = still_running
 
     def on_train_end(self, logs=None):
-        """Wait out the running workers, then refine the final epoch if it was skipped.
+        """Wait out the running workers, then refine the final output.
 
-        The final epoch is the headline result -- it is the model the run is
-        judged on -- so it is the one epoch that must not be lost to the overlap
-        guard. Whether it is lost is otherwise a coin flip: measured on the
-        banked benchmarks, a worker takes 1.33x an epoch on hewl and 0.97x on
-        cxidb_61, so those skip roughly every other epoch and whichever way the
-        parity falls decides whether the last one ran.
+        That is asu_<id>_final.mtz when the MTZ saver wrote one (the final model
+        cut at CC1/2, see MtzSaver.save_final), which runs before this. Without
+        it, the final epoch is refined if the overlap guard skipped it.
+
+        The final result is the one the run is judged on, so it is the one
+        refinement that must not be lost to the overlap guard. Whether it is
+        lost is otherwise a coin flip: measured on the banked benchmarks, a
+        worker takes 1.33x an epoch on hewl and 0.97x on cxidb_61, so those skip
+        roughly every other epoch and whichever way the parity falls decides
+        whether the last one ran.
 
         Blocking here is free -- training is over.
         """
-        if self.processes or self._skipped_final_epoch is not None:
+        # Only one written by this run: an output directory reused with
+        # --final-cchalf 0 may hold an older one.
+        path = self.mtz_file("final")
+        final = (self.pdb_file is not None and exists(path)
+                 and os.path.getmtime(path) >= self._train_start - 2.)  # file stamps are coarse
+        if self.processes or final or self._skipped_final_epoch is not None:
             from abismal.status import status
             status("Waiting for the last refinements to finish")
         self._reap(block=True)
-        if self._skipped_final_epoch is not None:
+        if final:
+            self._skipped_final_epoch = None
+            self.run_torchref(None, tag="final")
+            self._reap(block=True)
+        elif self._skipped_final_epoch is not None:
             epoch = self._skipped_final_epoch
             self._skipped_final_epoch = None
             self.run_torchref(epoch)
             self._reap(block=True)
+
+    def on_train_begin(self, logs=None):
+        import time
+        self._train_start = time.time()
 
     def on_epoch_end(self, epoch, logs=None):
         self._reap()
@@ -154,12 +172,17 @@ class TorchRefRunner(Callback):
         self._skipped_final_epoch = None
         self.run_torchref(epoch)
 
-    def run_torchref(self, epoch):
-        mtz_file = f"{self.output_directory}/asu_{self.asu_id}_epoch_{epoch+1}.mtz"
+    def mtz_file(self, tag):
+        return f"{self.output_directory}/asu_{self.asu_id}_{tag}.mtz"
+
+    def run_torchref(self, epoch, tag=None):
+        """Refine asu_<id>_<tag>.mtz, tag epoch_<epoch+1> by default, into <prefix>_asu_<id>_<tag>/."""
+        tag = f"epoch_{epoch + 1}" if tag is None else tag
+        mtz_file = self.mtz_file(tag)
 
         result_dir = (
             f"{self.output_directory}/{self.output_prefix}"
-            f"_asu_{self.asu_id}_epoch_{epoch+1}"
+            f"_asu_{self.asu_id}_{tag}"
         )
         if not exists(result_dir):
             mkdir(result_dir)

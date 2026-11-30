@@ -13,6 +13,8 @@ _FILE_PATTERNS = (
     'history.csv',
     'epoch_*.pt',
     'asu_*.mtz',
+    'asu_*_cchalf.csv',
+    'asu_*_completeness.csv',
 )
 _DIR_PATTERNS = (
     'eff_*',
@@ -24,6 +26,7 @@ _DIR_PATTERNS = (
     # directory beside out_dir is an ordinary thing to have and must not be swept up.
     # This is the exact shape TorchRefRunner writes.
     'torchref_*_asu_*_epoch_*',
+    'torchref_*_asu_*_final',
 )
 
 

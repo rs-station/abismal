@@ -692,12 +692,12 @@ class AbismalRunner:
         the rest, under Refinement Results."""
         if not self._refinements:
             return
-        by_epoch = sorted(self._refinements.items(), key=lambda kv: (_epoch_of(kv[0]) or 0, kv[0]))
+        by_epoch = sorted(self._refinements.items(), key=lambda kv: (_epoch_of(kv[0]) if _epoch_of(kv[0]) is not None else float('inf'), kv[0]))
         several = len({name.split('_asu_')[0] for name, _ in by_epoch}) > 1
         def label(name):
             epoch = _epoch_of(name)
             prefix = f'{name.split("_asu_")[0]}, ' if several else ''
-            return f'{prefix}epoch {epoch}'
+            return f'{prefix}epoch {epoch}' if epoch is not None else f'{prefix}final'
         lines = []
         for name, state in by_epoch:
             if state == 'started':
@@ -1003,16 +1003,20 @@ class AbismalRunner:
 
     def _find_latest_phenix_results(self, asu_id=0):
         # Match both phenix (eff_*) and torchref (torchref_*) result dirs.
+        # The final refinement (of asu_<id>_final.mtz, after training) sorts after every epoch.
         dirs = []
         for prefix in ("eff", "torchref"):
-            pattern = str(
-                Path(self.out_dir) / f"{prefix}_*_asu_{asu_id}_epoch_*"
-            )
-            dirs.extend(glob.glob(pattern))
+            for tag in ("epoch_*", "final"):
+                pattern = str(
+                    Path(self.out_dir) / f"{prefix}_*_asu_{asu_id}_{tag}"
+                )
+                dirs.extend(glob.glob(pattern))
         if not dirs:
             return None, None
 
         def epoch_key(d):
+            if d.endswith('_final'):
+                return float('inf')
             try:
                 return int(d.split('_epoch_')[-1])
             except (ValueError, IndexError):
@@ -1062,9 +1066,10 @@ class AbismalRunner:
         self._last_pdb = pdb_file
         self._last_mtz = mtz_file
 
-        epoch = Path(pdb_file).parent.name.split('_epoch_')[-1]
+        epoch = _epoch_of(Path(pdb_file).parent.name)
+        title = f'Epoch {epoch}' if epoch is not None else 'Final'
         self.viewer_label.value = (
-            f'<b>Epoch {epoch}</b> &nbsp;|&nbsp; '
+            f'<b>{title}</b> &nbsp;|&nbsp; '
             f'<code>{html.escape(Path(pdb_file).name)}</code> &nbsp;+&nbsp; '
             f'<code>{html.escape(Path(mtz_file).name)}</code>'
         )

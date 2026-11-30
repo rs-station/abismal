@@ -401,3 +401,31 @@ def test_refinement_events_are_announced(tmp_path, capsys):
     out = capsys.readouterr().out.splitlines()
     assert "[refinement] finished torchref_asu_0_epoch_1" in out
     assert "[refinement] failed torchref_asu_0_epoch_2" in out
+
+
+def test_the_final_output_is_refined_after_training(tmp_path, spawned):
+    """asu_<id>_final.mtz, written by the MTZ saver at the end of training, is refined last, instead of a skipped epoch."""
+    runner = _runner(tmp_path, epoch_stride=1)
+    runner.on_train_begin()
+    runner.on_epoch_end(0)                      # spawns, stays running
+    with pytest.warns(RuntimeWarning, match="still going"):
+        runner.on_epoch_end(1)
+    (tmp_path / "asu_0_final.mtz").write_text("")
+    runner.on_train_end()
+    refined = [_argv_value(argv, "--mtz") for argv, _ in spawned]
+    assert refined[-1].endswith("asu_0_final.mtz")
+    assert not any("epoch_2" in m for m in refined)
+    assert (tmp_path / "torchref_asu_0_final").is_dir()
+
+
+def test_a_final_output_from_an_earlier_run_is_not_refined(tmp_path, spawned):
+    (tmp_path / "asu_0_final.mtz").write_text("")
+    import os, time
+    old = time.time() - 3600
+    os.utime(tmp_path / "asu_0_final.mtz", (old, old))
+    runner = _runner(tmp_path, epoch_stride=1)
+    runner.on_train_begin()
+    runner.on_epoch_end(0)
+    spawned[0][1].finish()
+    runner.on_train_end()
+    assert len(spawned) == 1

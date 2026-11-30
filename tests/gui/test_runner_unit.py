@@ -179,6 +179,21 @@ def test_the_input_mtz_is_not_mistaken_for_a_result(runner_factory, tmp_path):
     assert mtz_file.endswith("refined.mtz")
 
 
+def test_the_final_refinement_is_shown_once_it_is_complete(runner_factory, tmp_path):
+    """torchref_*_asu_0_final, the refinement of the CC1/2-cut output written after training, comes after every
+    epoch; until it holds a model and map, the last epoch stays up."""
+    for epoch in (5, 10):
+        _epoch_dir(tmp_path, "torchref", epoch)
+    final = tmp_path / "torchref_0_asu_0_final"
+    final.mkdir()
+    runner = runner_factory(out_dir=str(tmp_path))
+    assert "epoch_10" in runner._find_latest_phenix_results()[0]
+    (final / "refined.pdb").write_text("x")
+    (final / "refined.mtz").write_text("x")
+    pdb_file, mtz_file = runner._find_latest_phenix_results()
+    assert pdb_file == str(final / "refined.pdb") and mtz_file == str(final / "refined.mtz")
+
+
 def test_no_results_is_a_pair_of_nones(runner_factory, tmp_path):
     runner = runner_factory(out_dir=str(tmp_path))
     assert runner._find_latest_phenix_results() == (None, None)
@@ -217,6 +232,15 @@ def test_a_result_that_is_still_there_is_rendered(runner_factory, tmp_path):
     assert runner._last_pdb == str(directory / "refined.pdb")
     scripts = [js for _, js in H.extract_scripts(runner._js_widget)]
     assert scripts and runner._viewer_id in scripts[0]
+
+
+def test_the_final_refinement_is_labelled_final(runner_factory, tmp_path):
+    directory = H.make_results_template(tmp_path / "torchref_0_asu_0_final")
+    runner = runner_factory(out_dir=str(tmp_path), has_phenix=True)
+    runner._viewer_initialized = True
+    runner._update_viewer()
+    assert runner._last_pdb == str(directory / "refined.pdb")
+    assert '<b>Final</b>' in runner.viewer_label.value
 
 
 # ---------------------------------------------------------------------------

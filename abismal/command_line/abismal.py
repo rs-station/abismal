@@ -63,9 +63,9 @@ def main(args=None):
     model = build_model(parser, facts_from(dm, train), data=train, precision=precision)
 
     if parser.separate_friedel_mates:
-        mtz_saver = FriedelMtzSaver(out_dir, dmin=dm.dmin)
+        mtz_saver = FriedelMtzSaver(out_dir, dmin=dm.dmin, final_cchalf=parser.final_cchalf)
     else:
-        mtz_saver = MtzSaver(out_dir, parser.reference_mtz, dmin=dm.dmin)
+        mtz_saver = MtzSaver(out_dir, parser.reference_mtz, dmin=dm.dmin, final_cchalf=parser.final_cchalf)
 
     history_saver = HistorySaver(out_dir, gpu_id=parser.gpu_id, start_time=start_time)
     weight_saver = WeightSaver(out_dir)
