@@ -169,6 +169,24 @@ viewer_template = """<!doctype html>
         V = new GM.Viewer({viewer: "viewer", hud: "hud", help: "help"});
         V.config.map_radius = 12;
         V.config.water_style = "cross";
+        // A viewer created while its output was hidden (a collapsed panel, another
+        // tab, a notebook restored with the GUI scrolled away) measures a 0x0 box.
+        // gemmimol then sets its zoom, camera.right / 35, to 0 in the constructor and
+        // never revisits it, so the scene stays black however the panel is shown
+        // later -- while the HUD, plain HTML, still shows the file name and space
+        // group. Re-measure whenever the viewer's own box changes size, and give the
+        // camera the zoom it would have had if it had been visible from the start.
+        if (typeof ResizeObserver !== 'undefined') {
+          new ResizeObserver(function() {
+            if (!V) return;
+            V.resize();
+            if (!(V.camera.zoom > 0) && V.camera.right > 0) {
+              V.camera.zoom = V.camera.right / 35;
+              V.update_camera();
+            }
+            V.request_render();
+          }).observe(document.getElementById('viewer'));
+        }
         document.getElementById('hud').textContent = 'Loading PDB...';
         V.load_model(blobUrl('$pdb_b64'));
         var mtzUrl = blobUrl('$mtz_b64');
