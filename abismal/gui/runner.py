@@ -244,6 +244,78 @@ def _draw_r_factors(ax, data):
     ax.legend(fontsize='small', framealpha=0.85)
 
 
+def _final_cchalf(args, default=0.3):
+    """The --final-cchalf the job was started with (the threshold its final output is cut at)."""
+    value = default
+    args = [str(a) for a in (args or ())]     # None for a job attached to rather than started
+    for i, a in enumerate(args):
+        if a == '--final-cchalf' and i + 1 < len(args):
+            value = args[i + 1]
+        elif a.startswith('--final-cchalf='):
+            value = a.split('=', 1)[1]
+    try:
+        return float(value)
+    except ValueError:
+        return default
+
+
+def _draw_cchalf(ax, tables, threshold=0.3):
+    """
+    CC1/2 against resolution from the online merge's shell tables, {epoch: DataFrame}. The latest epoch in colour,
+    with CCanom1/2 dashed for anomalous data; earlier epochs as faint grey lines, to show it converging. The x axis
+    is 1/d² (as the shells are), labelled in Å. A dotted line marks the threshold the final output is cut at, and a
+    vertical one where it would be cut now.
+    """
+    import numpy as np
+    from matplotlib.ticker import FuncFormatter
+    from abismal.merging.statistics import cchalf_cutoff
+
+    def q_mid(t):
+        return 0.5 * (1. / t['dmax'] ** 2 + 1. / t['dmin'] ** 2)
+
+    epochs = sorted(tables)
+    latest = epochs[-1]
+    for i, e in enumerate(epochs[:-1]):
+        t = tables[e]
+        ax.plot(q_mid(t), t['cchalf'], color='0.75', lw=0.8, zorder=1,
+                label='CC½, earlier epochs' if i == 0 else None)
+    t = tables[latest]
+    ax.plot(q_mid(t), t['cchalf'], color='C0', lw=2, marker='o', ms=3, label=f'CC½, epoch {latest}', zorder=3)
+    if 'ccanomhalf' in t and np.isfinite(t['ccanomhalf']).any():
+        ax.plot(q_mid(t), t['ccanomhalf'], color='C3', lw=1.5, ls='--', marker='o', ms=3,
+                label=f'CCanom½, epoch {latest}', zorder=3)
+    if threshold:
+        ax.axhline(threshold, color='0.4', ls=':', lw=1, label=f'CC½ = {threshold:g}')
+        d, why = cchalf_cutoff({k: np.asarray(t[k], float) for k in ('dmax', 'dmin', 'cchalf')}, threshold)
+        if d is not None:
+            ax.axvline(1. / d ** 2, color='0.4', ls=':', lw=1)
+            ax.annotate(f'{d:.2f} Å', (1. / d ** 2, 0.), xycoords=('data', 'axes fraction'), xytext=(3, 3),
+                        textcoords='offset points', va='bottom', fontsize='small', color='0.3')
+    # Ticks at round resolutions, at most about eight of them.
+    q = q_mid(t)
+    qlo, qhi = np.nanmin(q), np.nanmax(q)
+    nice = np.array([50, 20, 10, 8, 6, 5, 4, 3.5, 3, 2.5, 2.2, 2, 1.8, 1.7, 1.6, 1.5, 1.4, 1.3, 1.2, 1.1, 1.0,
+                     0.9, 0.8, 0.7])
+    ticks = 1. / nice ** 2
+    ticks = ticks[(ticks >= qlo) & (ticks <= qhi)]
+    kept = []
+    for x in ticks:                       # drop any closer than 6% of the axis to the one before
+        if not kept or x - kept[-1] > 0.06 * (qhi - qlo):
+            kept.append(x)
+    ticks = np.array(kept)
+    if len(ticks) >= 2:
+        ax.set_xticks(ticks)
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f'{1. / np.sqrt(x):.3g}' if x > 0 else ''))
+    ax.set_xlabel('Resolution (Å)')
+    ax.set_ylabel('CC')
+    values = [np.asarray(t[k], float) for k in ('cchalf', 'ccanomhalf') if k in t]
+    values = np.concatenate(values)
+    lowest = np.nanmin(values) if np.isfinite(values).any() else 0.
+    ax.set_ylim(min(-0.05, lowest - 0.05), 1.05)
+    ax.grid(which='both', axis='both', ls='-.')
+    ax.legend(fontsize='small', framealpha=0.85, loc='upper left', bbox_to_anchor=(1, 1))
+
+
 def _draw_peaks(ax, peak_data):
     """Anomalous peak height against epoch: colour by atom type, line style by
     residue. A site with a single epoch so far -- every site after the first --
@@ -345,6 +417,14 @@ class AbismalRunner:
             layout=widgets.Layout(display='none'),
         )
         self._r_factors_signature = None
+        # CC1/2 against resolution from the latest asu_0_epoch_<n>_cchalf.csv, hidden until the first one appears
+        # (there is none with --no-online-merge).
+        self.cchalf_widget = widgets.Output()
+        self.cchalf_label = widgets.HTML(
+            value="<b>CC½ by Resolution</b>",
+            layout=widgets.Layout(display='none'),
+        )
+        self._cchalf_signature = None
         if has_phenix:
             self._viewer_id = str(uuid.uuid4())
             self._viewer_initialized = False
@@ -488,6 +568,8 @@ class AbismalRunner:
             self.status_label,
             widgets.HTML("<b>Training History</b>"),
             self.history_widget,
+            self.cchalf_label,
+            self.cchalf_widget,
             # Side by side where there is room, the peaks below the R values where
             # there is not.
             widgets.HBox([
@@ -626,6 +708,8 @@ class AbismalRunner:
                     (self.refinement_status, ['value']),
                     (self.stop_button, ['disabled']),
                     (self.history_widget, ['outputs']),
+                    (self.cchalf_label.layout, ['display']),
+                    (self.cchalf_widget, ['outputs']),
                     (self.peaks_label.layout, ['display']),
                     (self.peaks_widget, ['outputs']),
                     (self.r_factors_label.layout, ['display']),
@@ -815,6 +899,7 @@ class AbismalRunner:
 
     def _poll(self):
         self._update_history()
+        self._update_cchalf()
         if self.has_phenix:
             self._update_viewer()
             self._update_peaks()
@@ -838,6 +923,47 @@ class AbismalRunner:
             if fig is None:
                 return
             self._show_figure(self.history_widget, fig)
+
+    def _cchalf_files(self, asu_id=0):
+        """{epoch: path} of the online merge's shell tables for one ASU."""
+        files = {}
+        for path in glob.glob(str(Path(self.out_dir) / f"asu_{asu_id}_epoch_*_cchalf.csv")):
+            try:
+                files[int(Path(path).name.split('_epoch_')[1].split('_')[0])] = path
+            except (IndexError, ValueError):
+                continue
+        return files
+
+    def _update_cchalf(self):
+        """Redraw CC1/2 against resolution when an epoch's shell table appears."""
+        files = self._cchalf_files()
+        if not files:
+            return
+        signature = tuple(sorted((e, _mtime(f)) for e, f in files.items()))
+        if signature == self._cchalf_signature:
+            return
+        tables = {}
+        for e, f in files.items():
+            try:
+                t = pd.read_csv(f)
+            except Exception:
+                continue        # still being written; the next poll has it
+            if {'dmax', 'dmin', 'cchalf'} <= set(t.columns) and not t.empty:
+                tables[e] = t
+        if not tables:
+            return
+
+        from matplotlib.figure import Figure
+
+        with _FIGURE_LOCK:
+            fig = Figure(figsize=(7.5, 3.6))
+            _draw_cchalf(fig.subplots(), tables, _final_cchalf(self.args))
+            fig.tight_layout()
+            self._show_figure(self.cchalf_widget, fig)
+        self._cchalf_signature = signature
+        self._run_on_main_thread(
+            lambda: setattr(self.cchalf_label.layout, 'display', '')
+        )
 
     def _update_peaks(self):
         """Plot anomalous peak height against epoch, coloured by atom type and

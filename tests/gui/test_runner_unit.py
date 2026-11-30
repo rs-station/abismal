@@ -408,3 +408,57 @@ def test_shutdown_leaves_the_subprocess_alone(runner_factory, monkeypatch):
 
     assert not killed
     assert runner._pid == 12345
+
+
+# ---------------------------------------------------------------------------
+# CC1/2 by resolution
+# ---------------------------------------------------------------------------
+import pandas as pd  # noqa: E402
+
+def _shell_csv(path, cc, ccanom=None):
+    import numpy as np
+    edges = np.linspace(1 / 20. ** 2, 1 / 2. ** 2, len(cc) + 1)
+    d = 1 / np.sqrt(edges)
+    t = pd.DataFrame({'dmax': d[:-1], 'dmin': d[1:], 'cchalf': cc})
+    if ccanom is not None:
+        t['ccanomhalf'] = ccanom
+    t.to_csv(path, index=False)
+
+
+def test_cchalf_plot_appears_with_the_first_shell_table(runner_factory, tmp_path):
+    runner = runner_factory(out_dir=str(tmp_path))
+    runner._update_cchalf()
+    assert runner.cchalf_label.layout.display == 'none'
+    _shell_csv(tmp_path / "asu_0_epoch_1_cchalf.csv", [0.99, 0.9, 0.6, 0.2])
+    runner._update_cchalf()
+    assert runner.cchalf_label.layout.display == ''
+    assert runner.cchalf_widget.outputs
+    first = runner.cchalf_widget.outputs
+    runner._update_cchalf()                       # nothing new: not redrawn
+    assert runner.cchalf_widget.outputs is first
+    _shell_csv(tmp_path / "asu_0_epoch_2_cchalf.csv", [0.99, 0.95, 0.8, 0.4])
+    runner._update_cchalf()
+    assert runner.cchalf_widget.outputs is not first
+
+
+def test_cchalf_plot_draws_the_latest_epoch_and_the_cut():
+    import numpy as np
+    from matplotlib.figure import Figure
+    from abismal.gui.runner import _draw_cchalf
+    tables = {}
+    for e, cc in ((1, [0.9, 0.7, 0.3, 0.1]), (10, [0.99, 0.9, 0.5, 0.1])):
+        edges = np.linspace(1 / 20. ** 2, 1 / 2. ** 2, 5)
+        d = 1 / np.sqrt(edges)
+        tables[e] = pd.DataFrame({'dmax': d[:-1], 'dmin': d[1:], 'cchalf': cc, 'ccanomhalf': [0.5, 0.3, 0.1, 0.]})
+    ax = Figure().subplots()
+    _draw_cchalf(ax, tables, 0.3)
+    labels = [l.get_label() for l in ax.get_lines()]
+    assert 'CC½, epoch 10' in labels and 'CCanom½, epoch 10' in labels and 'CC½, earlier epochs' in labels
+    assert any('Å' in t.get_text() for t in ax.texts)          # the cut is marked
+
+
+def test_final_cchalf_is_read_from_the_job_arguments():
+    from abismal.gui.runner import _final_cchalf
+    assert _final_cchalf([]) == 0.3 and _final_cchalf(None) == 0.3
+    assert _final_cchalf(['--final-cchalf', '0.5']) == 0.5
+    assert _final_cchalf(['--final-cchalf=0']) == 0.

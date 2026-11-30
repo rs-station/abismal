@@ -8,17 +8,17 @@ fraction of each shell observed. Completeness counts Friedel pairs as one reflec
 anomalous completeness is the fraction of acentric pairs with both mates observed.
 """
 import numpy as np
-import torch
 
 
 def _numpy(x):
-    return x.detach().cpu().numpy() if torch.is_tensor(x) else np.asarray(x)
+    return x.detach().cpu().numpy() if hasattr(x, 'detach') else np.asarray(x)
 
 
 def friedel_mates(rac, asu_id, idx):
     """The index of each reflection's Friedel mate in the ASU (itself for centrics and non-anomalous ASUs)."""
     if not getattr(rac.reciprocal_asus[asu_id], 'anomalous', False):
         return np.asarray(idx)
+    import torch    # here, so the GUI can read tables with this module without importing torch
     dev = rac.Hunique.device
     ids = rac._miller_ids(torch.full((len(idx), 1), asu_id, device=dev),
                           -rac.Hunique[torch.as_tensor(idx, device=dev)])
