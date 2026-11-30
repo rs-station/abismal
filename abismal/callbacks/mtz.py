@@ -1,6 +1,7 @@
 from abismal.callbacks.base import Callback
 from os.path import exists, abspath
 import reciprocalspaceship as rs
+import pandas as pd
 from os import mkdir
 import numpy as np
 
@@ -37,15 +38,20 @@ class MtzSaver(Callback):
                 return keys[0]
             return None
 
-        def calculate_correlation(R, F, SigF=None):
-            if SigF is not None:
-                ds = R.join(F).join(SigF).dropna()
-                x,y,w = ds.to_numpy().T
-                w = np.reciprocal(np.square(w))
-                return rs.utils.weighted_pearsonr(x, y, w)
-            ds = R.join(F).dropna()
-            return ds.corr(method='pearson').iloc[0,1]
-            
+        def calculate_correlation(R, F, SigF):
+            """
+            The 1/SIGF²-weighted correlation of the reference amplitudes R with F, over the Miller indices they share.
+            Matched by index alone: the reference is only a guide to the indexing setting, so its cell may differ
+            from the data's (a different crystal, temperature or refinement) without making it any less useful.
+            """
+            ours = pd.DataFrame({'F': F.to_numpy(float), 'SIGF': SigF.to_numpy(float)}, index=F.index)
+            theirs = pd.DataFrame({'R': R.to_numpy(float)}, index=R.index)
+            ds = theirs.join(ours, how='inner').dropna()
+            if len(ds) < 3:
+                return np.nan
+            x, y, w = ds['R'].to_numpy(), ds['F'].to_numpy(), np.reciprocal(np.square(ds['SIGF'].to_numpy()))
+            return rs.utils.weighted_pearsonr(x, y, w)
+
         ref = self.reference_mtz
         refkey = get_first_key_of_dtype(ref, 'F')
         if refkey is None:
@@ -56,10 +62,13 @@ class MtzSaver(Callback):
         for op in self.model.reindexing_ops:
             op = op.gemmi_op #These are abismal ops. we need gemmi
             reindexed = merged.apply_symop(op).hkl_to_asu(anomalous=anomalous)
-            cc = calculate_correlation(ref[[refkey]], reindexed[['F']], reindexed[['SIGF']])
+            cc = calculate_correlation(ref[refkey], reindexed['F'], reindexed['SIGF'])
             if cc > best:
                 best = cc
                 mtz_out = reindexed
+        if mtz_out is None:
+            # No operator correlates with the reference (no shared reflections): keep the data as merged.
+            return merged.unstack_anomalous()[keys] if anomalous else merged
         if anomalous:
             mtz_out = mtz_out.unstack_anomalous()
         mtz_out = mtz_out[keys] #reorder columns to match input spec
