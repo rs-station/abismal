@@ -212,6 +212,11 @@ def build_model(args, facts, data=None, precision="float32"):
         surrogate_posterior.trend = ResolutionTrend(rac, args.posterior_trend, args.posterior_trend_knots, args.posterior_trend_aniso,
                                                      args.posterior_trend_anchor)
 
+    if getattr(args, 'online_merge', False) and surrogate_posterior.independent:
+        # Only independent posteriors: the dependent (multivariate) path does not keep the merge.
+        from abismal.merging.online_merge import OnlineMerge
+        surrogate_posterior.online_merge = OnlineMerge(rac, args.steps_per_epoch)
+
     scale_model = ImageScaler(
         metadata_length=facts["metadata_length"],
         mlp_width=args.d_model,
@@ -237,6 +242,10 @@ def build_model(args, facts, data=None, precision="float32"):
         prior_detach=getattr(args, 'scale_prior_detach', True),
     )
 
+    if args.error_model == 'ev11' and args.error_model_fit == 'heldout' and not args.fix_error_model \
+            and not getattr(args, 'holdout_reflections', None):
+        raise ValueError("--error-model-fit heldout trains a and b on the held-out reflections: it needs "
+                         "--holdout-reflections > 0 (or another --error-model-fit)")
     if args.error_model == 'ev11':
         likelihood = Ev11Likelihood(a=args.error_model_a, b=args.error_model_b, degrees_of_freedom=args.studentt_dof,
                                     detach=args.error_model_detach, fixed=args.fix_error_model,

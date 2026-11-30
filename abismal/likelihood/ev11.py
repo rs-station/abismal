@@ -34,14 +34,21 @@ class Ev11Likelihood(LocationScale):
     fit='normal' needs a Student t and splits the likelihood by what it trains: the t trains the model (scales, surrogate
     posterior) with a and b held constant, and a normal likelihood trains a and b with the model held constant. The
     returned value is the t's log probability, so the reported NLL is the t's.
+
+    fit='heldout' trains a and b by gradient descent (with the rest of the model's optimizer) on observations held out
+    of training, and on nothing else: the likelihood the model trains on sees a and b as constants, and heldout_loss
+    scores the held-out rows under the predictive distribution, the same family with variance v + Var_mc(s·Î) about
+    the mean prediction p (both detached), so its gradient reaches a and b only. Nothing trains a and b for the first
+    `burnin_steps` steps.
+
     """
     FORMS = ('ev11', 'photon')
 
     def __init__(self, a=1., b=0.01, degrees_of_freedom=None, detach=True, fixed=False, fit='elbo', burnin_steps=0,
                  decay_steps=0, fit_b=True, learn_dof=False, form='ev11', c=0.01):
         super().__init__()
-        if fit not in ('elbo', 'online', 'normal'):
-            raise ValueError(f"fit must be 'elbo', 'online' or 'normal', not {fit!r}")
+        if fit not in ('elbo', 'online', 'normal', 'heldout'):
+            raise ValueError(f"fit must be 'elbo', 'online', 'normal' or 'heldout', not {fit!r}")
         if form not in self.FORMS:
             raise ValueError(f"form must be one of {self.FORMS}, not {form!r}")
         if form != 'ev11' and fit == 'online':
@@ -52,7 +59,7 @@ class Ev11Likelihood(LocationScale):
         self.detach = detach
         self.fit = fit
         # fixed: a and b stay at their given values (not trained, so the optimizer never sees them).
-        trainable = fit in ('elbo', 'normal') and not fixed
+        trainable = fit in ('elbo', 'normal', 'heldout') and not fixed
         # fit_b=False: b stays at its starting value whichever way a is fitted.
         self.log_a = torch.nn.Parameter(torch.tensor(math.log(a)), requires_grad=trainable)
         self.log_b = torch.nn.Parameter(torch.tensor(math.log(b)), requires_grad=trainable and fit_b)
@@ -76,6 +83,9 @@ class Ev11Likelihood(LocationScale):
             self.register_buffer('xx', torch.zeros(2, 2, dtype=torch.float64))
             self.register_buffer('xy', torch.zeros(2, dtype=torch.float64))
             self.register_buffer('steps', torch.zeros((), dtype=torch.int64))
+        if fit == 'heldout':
+            self.burnin_steps = int(burnin_steps)
+            self.register_buffer('steps', torch.zeros((), dtype=torch.int64))
 
     @property
     def degrees_of_freedom(self):
@@ -97,25 +107,39 @@ class Ev11Likelihood(LocationScale):
 
     @torch.compiler.disable
     @torch.no_grad()
-    def online_update(self, ipred, iobs, sigiobs, valid):
+    def online_update(self, ipred, iobs, sigiobs, valid, subtract_spread=False):
         """
         fit='online': add one training batch to the running sums and re-solve for (a, b²). `valid` marks the
         observations that count (shape like iobs or (reflections,)). Runs eagerly: compiled, it pinned the batch size
         and recompiled the training step for every batch.
+
+        subtract_spread: take the Monte Carlo variance of the prediction off each squared residual. For observations
+        held out of training, whose residual is the noise plus the posterior's predictive spread; the likelihood
+        already accounts for that spread by averaging over the samples.
         """
         self.steps += 1
         active = (self.steps > self.burnin_steps).to(torch.float64)
         p = ipred.mean(-1).reshape(-1).double()
-        y = torch.square(iobs.reshape(-1).double() - p)
+        residual2 = torch.square(iobs.reshape(-1).double() - p)
+        y = residual2
+        if subtract_spread:
+            y = y - ipred.double().var(-1, correction=1).reshape(-1)
         x = torch.stack([torch.square(sigiobs.reshape(-1).double()), torch.square(p)], -1)
+        # Rows that don't count are zeroed, not just given zero weight: an excluded row can hold a non-finite
+        # prediction, and 0·nan would poison the running sums for good.
+        ok = valid.reshape(-1).bool() & torch.isfinite(y) & torch.isfinite(x).all(-1)
+        y = torch.where(ok, y, 0.)
+        residual2 = torch.where(ok, residual2, 0.)
+        x = torch.where(ok[:, None], x, 0.)
         v = (x * self.theta).sum(-1).clamp_min(1e-30)
-        w = valid.reshape(-1).to(torch.float64) / torch.square(v)
+        w = ok.to(torch.float64) / torch.square(v)
         if self.degrees_of_freedom is not None:
             nu = float(self.degrees_of_freedom)  # a tensor if learned; the online fit doesn't learn it
-            w = w * (nu + 1.) / (nu + y / v)
+            # The E-step weight from the raw residual: net of the spread it can be negative.
+            w = w * (nu + 1.) / (nu + residual2 / v)
         # Each batch counts in proportion to its valid observations, whatever the scale of v̂: otherwise the first
         # batches, weighted at the starting a and b, can outweigh everything after them by orders of magnitude.
-        n = valid.reshape(-1).to(torch.float64).sum()
+        n = ok.to(torch.float64).sum()
         w = w * n / w.sum().clamp_min(1e-300) * active
         # Hold the (empty) sums during the burn-in. After 10 and after 100 accumulating steps, start them over: the
         # first batches are weighted at a poor v̂, and their leverage on b would otherwise outlast every later batch
@@ -148,14 +172,25 @@ class Ev11Likelihood(LocationScale):
     def c(self):
         return torch.exp(self.log_c)
 
-    def variance(self, ipred, sigiobs):
+    def variance(self, ipred, sigiobs, detach_parameters=False):
         # ipred is (reflections, mc samples) and sigiobs is (reflections, 1). The intensity terms use the sample
         # mean p of s·I. Detached (the default), the scales and posterior cannot move it to change their own variance.
         imean = (ipred.detach() if self.detach else ipred).mean(-1, keepdim=True)
-        var = self.a * torch.square(sigiobs) + torch.square(self.b * imean)
+        a, b = self.a, self.b
+        if detach_parameters:
+            a, b = a.detach(), b.detach()
+        var = a * torch.square(sigiobs) + torch.square(b * imean)
         if self.form == 'photon':
             # A counting term linear in the predicted intensity.
-            var = var + self.c * imean.clamp_min(0.)
+            c = self.c.detach() if detach_parameters else self.c
+            var = var + c * imean.clamp_min(0.)
+        return var
+
+    def _sample_variance(self, mu, sigiobs):
+        """The noise variance a·σ² + b²·μ² (+ c·μ for the photon form) at each sample μ, not at their mean."""
+        var = self.a * torch.square(sigiobs) + torch.square(self.b * mu)
+        if self.form == 'photon':
+            var = var + self.c * mu.clamp_min(0.)
         return var
 
     def forward(self, ipred, iobs, sigiobs):
@@ -165,16 +200,44 @@ class Ev11Likelihood(LocationScale):
             model = td.StudentT(self.degrees_of_freedom, iobs, sd.detach()).log_prob(ipred)
             error_model = td.Normal(iobs, sd).log_prob(ipred.detach())
             return model + error_model - error_model.detach()
-        sd = torch.sqrt(self.variance(ipred, sigiobs))
+        # fit='heldout': the model trains with a and b as constants; only heldout_loss trains them.
+        sd = torch.sqrt(self.variance(ipred, sigiobs, detach_parameters=self.fit == 'heldout'))
+        return self._distribution(iobs, sd).log_prob(ipred)
+
+    def _distribution(self, loc, sd):
         if self.degrees_of_freedom is None:
-            likelihood = td.Normal(iobs, sd)
-        else:
-            likelihood = td.StudentT(self.degrees_of_freedom, iobs, sd)
-        return likelihood.log_prob(ipred)
+            return td.Normal(loc, sd)
+        return td.StudentT(self.degrees_of_freedom, loc, sd)
+
+    def heldout_loss(self, ipred, iobs, sigiobs, valid):
+        """
+        fit='heldout': the negative log predictive probability of the `valid` observations, which trained nothing,
+        averaged over them, as a function of a and b alone. The prediction is the Monte Carlo mean p with variance
+        v(a, b) + Var_mc(s·Î): the noise plus the posterior's predictive spread. Zero (with a zero gradient) during
+        the burn-in or with no valid rows. Each row's spread is estimated from the Monte Carlo samples, and that noise
+        biases a upward (about 10% at 32 samples on synthetic data); the online fit, linear in the spread, is unbiased.
+        """
+        self.steps += 1
+        ipred = ipred.detach()
+        p = ipred.mean(-1, keepdim=True)
+        spread = ipred.var(-1, correction=1, keepdim=True)
+        ok = valid.reshape(iobs.shape).bool() & torch.isfinite(p) & torch.isfinite(spread)
+        p, spread = torch.where(ok, p, iobs), torch.where(ok, spread, 1.)
+        samples = torch.where(ok, ipred, iobs)
+        noise = self.variance(samples, sigiobs)
+        nll = -self._distribution(p, torch.sqrt(noise + spread)).log_prob(iobs)
+        nll = torch.where(ok, nll, 0.)
+        # The share of the predictive variance that is the posterior's spread rather than noise.
+        share = spread.detach() / (noise.detach() + spread)
+        tracking.add_metric(torch.where(ok, share, 0.).sum().detach() / ok.sum().clamp_min(1), 'Ev11spreadShare')
+        active = (self.steps > self.burnin_steps).to(nll.dtype)
+        loss = active * nll.sum() / ok.sum().clamp_min(1)
+        tracking.add_metric(nll.sum().detach() / ok.sum().clamp_min(1), 'Ev11heldoutNLL')
+        return loss
 
     @torch.no_grad()
-    def register_metrics(self, ipred, iobs, sigiobs):
-        super().register_metrics(ipred, iobs, sigiobs)
+    def register_metrics(self, ipred, iobs, sigiobs, weight=None):
+        super().register_metrics(ipred, iobs, sigiobs, weight=weight)
         tracking.add_metric(self.a, 'Ev11a')
         tracking.add_metric(self.b, 'Ev11b')
         if self.form == 'photon':

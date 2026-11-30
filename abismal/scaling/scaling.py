@@ -13,14 +13,42 @@ def _normalize(x, axis, epsilon=1e-3):
     )
     return out
 
-def batch_normalize(x, epsilon=1e-3):
-    return _normalize(x, 0, epsilon)
+def batch_normalize(x, epsilon=1e-3, weight=None):
+    """
+    Standardize the columns of `x` with moments over its rows, or over the rows with nonzero `weight`, applied to
+    every row either way.
+    """
+    if weight is None:
+        return _normalize(x, 0, epsilon)
+    w = weight[:, None]
+    n = w.sum()
+    mean = (w * x).sum(0, keepdim=True) / n
+    std = torch.sqrt((w * (x - mean).square()).sum(0, keepdim=True) / n)
+    return (x - mean) / (std + epsilon)
 
 def instance_normalize(x, epsilon=1e-3):
     return _normalize(x, -2, epsilon)
 
 def layer_normalize(x, epsilon=1e-3):
     return _normalize(x, -1, epsilon)
+
+def row_mean(x, weight=None):
+    """The mean of `x`, whose last axis runs over reflections, over the rows with nonzero `weight` (all without)."""
+    if weight is None:
+        return x.mean()
+    w = weight.reshape(-1).to(x.dtype)
+    x = x.reshape(-1, w.shape[0])
+    return (x * w).sum() / (w.sum() * x.shape[0]).clamp_min(1.)
+
+def row_weights(inputs):
+    """
+    The batch's (context_weight, loss_weight) as float tensors, or None for each the batch does not carry. See
+    abismal.io.Batch.
+    """
+    return tuple(
+        None if w is None else w.to(inputs.iobs.dtype)
+        for w in (getattr(inputs, "context_weight", None), getattr(inputs, "loss_weight", None))
+    )
 
 class DeltaDistribution():
     def __init__(self, loc):
@@ -371,9 +399,11 @@ class ImageScaler(torch.nn.Module):
         return self.posterior_dict[self.posterior_name](output, self.bijector_function)
 
     @staticmethod
-    def pool(image, image_id, num_images):
+    def pool(image, image_id, num_images, weight=None):
         """
-        Leave-one-out mean of `image` over the reflections of each image.
+        Leave-one-out mean of `image` over the reflections of each image, or over those with `weight` 1 (shape
+        (reflections,), 0 or 1): every reflection gets the mean over the others, and one with weight 0 is simply not
+        among them.
 
         Parameters
         ----------
@@ -383,12 +413,19 @@ class ImageScaler(torch.nn.Module):
             Which image each reflection belongs to, shape (reflections,)
         num_images : int
         """
-        sums = image.new_zeros((num_images, image.shape[-1])).index_add_(0, image_id, image)
-        # index_add rather than bincount, whose output length depends on the
-        # data and so breaks the graph under torch.compile.
-        counts = image.new_zeros(num_images).index_add_(0, image_id, image.new_ones(image_id.shape))
-        num = sums[image_id] - image
-        den = (counts[image_id] - 1.).clamp_min(1.)
+        if weight is None:
+            sums = image.new_zeros((num_images, image.shape[-1])).index_add_(0, image_id, image)
+            # index_add rather than bincount, whose output length depends on the
+            # data and so breaks the graph under torch.compile.
+            counts = image.new_zeros(num_images).index_add_(0, image_id, image.new_ones(image_id.shape))
+            num = sums[image_id] - image
+            den = (counts[image_id] - 1.).clamp_min(1.)
+            return num / den[:, None]
+        w = weight.to(image.dtype)
+        sums = image.new_zeros((num_images, image.shape[-1])).index_add_(0, image_id, image * w[:, None])
+        counts = image.new_zeros(num_images).index_add_(0, image_id, w)
+        num = sums[image_id] - image * w[:, None]
+        den = (counts[image_id] - w).clamp_min(1.)
         return num / den[:, None]
 
     def decoded_prior(self, pooled):
@@ -403,7 +440,7 @@ class ImageScaler(torch.nn.Module):
         mu, log_sigma = out.float().unbind(-1)
         return mu, torch.exp(log_sigma)
 
-    def _decoded_prior_kl(self, q, z, pooled):
+    def _decoded_prior_kl(self, q, z, pooled, weight=None):
         """
         The scale KL with a decoded prior, per observation like the fixed one's: the Monte Carlo
         KL(q || LogNormal(μ, σ²)) plus the hyperprior's KL(LogNormal(μ, σ²) || LogNormal(0, 1)) =
@@ -414,9 +451,9 @@ class ImageScaler(torch.nn.Module):
         mu, sigma = self.decoded_prior(pooled)
         shape = q.batch_shape
         p = td.LogNormal(mu.reshape(shape), sigma.reshape(shape))
-        kl_obs = kl_divergence(q, p, z, self.epsilon).mean()
+        kl_obs = row_mean(kl_divergence(q, p, z, self.epsilon), weight)
 
-        kl_hyper = (0.5 * (mu.square() + sigma.square() - 1.) - torch.log(sigma)).mean()
+        kl_hyper = row_mean(0.5 * (mu.square() + sigma.square() - 1.) - torch.log(sigma), weight)
         kl = kl_obs + kl_hyper
 
         tracking.add_metric(kl_obs.detach(), name='KL_Σobs')
@@ -450,9 +487,14 @@ class ImageScaler(torch.nn.Module):
         sigiobs = inputs.sigiobs
         image_id = inputs.image_id
         num_images = inputs.num_images
+        context, loss_weight = row_weights(inputs)
 
         if training and self.metadata_noise_factor > 0.:
-            metadata = metadata + self.metadata_noise_factor * torch.randn_like(metadata)
+            noise = self.metadata_noise_factor * torch.randn_like(metadata)
+            if context is not None:
+                # Rows held out for the error model (context weight 0) keep their clean metadata.
+                noise = noise * context[:, None]
+            metadata = metadata + noise
 
         image = [metadata, iobs, sigiobs]
         if self.hkl_to_imodel:
@@ -463,7 +505,7 @@ class ImageScaler(torch.nn.Module):
 
         image = torch.cat(image, dim=-1)
         if self.batch_normalize:
-            image = batch_normalize(image)
+            image = batch_normalize(image, weight=context)
 
         # The scale branch sees the (normalized) metadata columns only.
         scale = image[..., :self.metadata_length]
@@ -473,7 +515,7 @@ class ImageScaler(torch.nn.Module):
             image = self.image_network(unpooled_image)
         # Pool and sum in float32: the leave-one-out mean subtracts each
         # reflection from its image's total, which bfloat16 cannot resolve.
-        image = self.pool(image.float(), image_id, num_images)
+        image = self.pool(image.float(), image_id, num_images, context)
 
         with self._autocast(image):
             scale_in = self.input_scale(scale) + image
@@ -490,11 +532,12 @@ class ImageScaler(torch.nn.Module):
 
         if not self.posterior_name.lower() == 'delta' and self.kl_weight > 0.:
             if self.prior_mode == 'decoded':
-                kl_div = self._decoded_prior_kl(q, z, image)
+                # Only the rows the likelihood trains on: a held-out row's scale has no data term to balance it.
+                kl_div = self._decoded_prior_kl(q, z, image, loss_weight)
             else:
                 p = self.prior_dict[self.prior_name]()
                 kl_div = kl_divergence(q, p, z, self.epsilon)
-                kl_div = kl_div.mean()
+                kl_div = row_mean(kl_div, loss_weight)
             tracking.add_loss(self.kl_weight * kl_div)
             tracking.add_metric(kl_div, name='KL_Σ')
 

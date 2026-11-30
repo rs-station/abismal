@@ -34,9 +34,9 @@ args_and_kwargs = (
             "--posterior-trend",
         ),{
             "help": "Learn a falloff T(d) that multiplies the surrogate posterior's intensities in the likelihood and "
-                    "the output, the posterior and its KL staying on a flat scale. 'wilson': log T = log k - b/d^2. "
-                    "'spline' (default): log T piecewise linear in 1/d^2. 'none': no trend.",
-            "default": "spline",
+                    "the output, the posterior and its KL staying on a flat scale. 'wilson' (default): log T = log k - b/d^2. "
+                    "'spline': log T piecewise linear in 1/d^2. 'none': no trend.",
+            "default": "wilson",
             "choices": ["none", "wilson", "spline"],
         }
     ),
@@ -79,8 +79,8 @@ args_and_kwargs = (
         (
             "--scale-kl-weight",
         ),{
-            "help": "The strength of the scale prior distribution with default 0.1.",
-            "default": 0.1,
+            "help": "The strength of the scale prior distribution with default 0.03.",
+            "default": 0.03,
             "type": float,
         }
     ),
@@ -162,12 +162,12 @@ args_and_kwargs = (
         (
             "--scale-prior-mode",
         ),{
-            "help": "'decoded' (the default): each observation's prior is LogNormal(mu, sigma^2) with mu and sigma decoded from "
+            "help": "'fixed' (the default): every observation's scale prior is --scale-prior-distribution. "
+                    "'decoded': each observation's prior is LogNormal(mu, sigma^2) with mu and sigma decoded from "
                     "the leave-one-out pooled image representation (the rest of its image), under a LogNormal(0, 1) "
                     "hyperprior counted once per observation. It ignores --scale-prior-distribution and needs "
-                    "--scale-posterior-distribution lognormal (the default). 'fixed': every observation's scale prior "
-                    "is --scale-prior-distribution.",
-            "default": 'decoded',
+                    "--scale-posterior-distribution lognormal (the default).",
+            "default": 'fixed',
             "choices": ['fixed', 'decoded'],
         }
     ),

@@ -64,13 +64,19 @@ class PosteriorBase(torch.nn.Module):
         self.register_buffer('seen', torch.zeros(self.rac.asu_size, dtype=torch.bool))
         # Optional learned falloff (abismal.surrogate_posterior.trend), applied to intensities on the way out.
         self.trend = None
+        # Optional conventional merge kept during training (abismal.merging.online_merge, --online-merge).
+        self.online_merge = None
 
     @torch.no_grad()
-    def register_seen(self, asu_id, hkl):
+    def register_seen(self, asu_id, hkl, weight=None):
         # Invalid (-1) ids land in a sentinel slot past the end rather than being
-        # masked out, which would give the update a data-dependent shape.
+        # masked out, which would give the update a data-dependent shape. So do
+        # rows with zero `weight` (held out of training).
         ids = self.rac._miller_ids(asu_id, hkl).reshape(-1)
-        ids = torch.where(ids >= 0, ids, self.rac.asu_size)
+        keep = ids >= 0
+        if weight is not None:
+            keep = keep & (weight.reshape(-1) > 0)
+        ids = torch.where(keep, ids, self.rac.asu_size)
         counts = torch.zeros(self.rac.asu_size + 1, device=ids.device)
         counts.index_add_(0, ids, torch.ones_like(ids, dtype=counts.dtype))
         self.seen |= counts[:-1] > 0
@@ -185,6 +191,13 @@ class PosteriorBase(torch.nn.Module):
             raise NotImplementedError
 
         extras = self.get_flat_extras()
+        if self.online_merge is not None:
+            # The conventional (inverse-variance) merge kept during training, on the output I's scale.
+            I_ml, SIGI_ml = self.online_merge.merged()
+            extras.update({
+                'IML': rs.DataSeries(I_ml.astype(np.float32), dtype='J'),
+                'SIGIML': rs.DataSeries(SIGI_ml.astype(np.float32), dtype='Q'),
+            })
         data.update(extras)
 
         asu_id = _numpy(self.rac.asu_id)

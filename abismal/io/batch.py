@@ -25,20 +25,28 @@ class Batch(NamedTuple):
     image_id: Any    # [N]   int64
     first_pass: Any  # [N]   bool, this reflection's image has not been in an earlier batch of the stream
     num_images: int  # B
+    # Optional per-row weights, [N] float32; None means all ones. Rows with context_weight 0 take no part in what an
+    # image's reflections share (the normalization, the pooled image representation, the choice of reindexing
+    # operator). Rows with loss_weight 0 do not count toward the objective or the metrics. See
+    # abismal.io.pipeline.holdout_mask for a use of both.
+    context_weight: Any = None
+    loss_weight: Any = None
 
     def map(self, fn):
         """Apply `fn` to every array field, keeping `num_images`."""
-        return Batch(*(fn(a) for a in self[:9]), self.num_images)
+        weights = [None if w is None else fn(w) for w in (self.context_weight, self.loss_weight)]
+        return Batch(*(fn(a) for a in self[:9]), self.num_images, *weights)
 
     @property
     def inputs(self):
         return tuple(self[:7])
 
     @classmethod
-    def collate(cls, images, first_pass=None):
+    def collate(cls, images, first_pass=None, context_weight=None, loss_weight=None):
         """
         Concatenate a list of per-image 7-tuples into one Batch. `first_pass` says, per image, whether it is new to
-        the stream (`BatchStream.iterate`); by default all are.
+        the stream (`BatchStream.iterate`); by default all are. `context_weight` and `loss_weight` are optional
+        per-image lists of row weights.
         """
         images = list(images)
         if len(images) == 0:
@@ -50,4 +58,5 @@ class Batch(NamedTuple):
             rows = np.ones(len(image_id), dtype=bool)
         else:
             rows = np.asarray(first_pass, dtype=bool)[image_id]
-        return cls(*fields, image_id, rows, len(images))
+        weights = [None if w is None else np.concatenate(w).astype(np.float32) for w in (context_weight, loss_weight)]
+        return cls(*fields, image_id, rows, len(images), *weights)

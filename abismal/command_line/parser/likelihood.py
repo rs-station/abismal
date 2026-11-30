@@ -20,10 +20,10 @@ args_and_kwargs=(
         (
             "--error-model",
         ),{
-            "help": "'ev11' learns the Evans (2011) error model Var(I) = a·σ² + b²·(s·Î)² with the rest of the model, "
-                    "s·Î the predicted intensity (detached in the variance). The default, 'none', uses the reported "
-                    "uncertainties.",
-            "default": "none",
+            "help": "'ev11' (the default) learns the Evans (2011) error model Var(I) = a·σ² + b²·(s·Î)², s·Î the "
+                    "predicted intensity (detached in the variance), as --error-model-fit says. 'none' uses the "
+                    "reported uncertainties.",
+            "default": "ev11",
             "choices": ["none", "ev11"],
         }
     ),
@@ -65,13 +65,15 @@ args_and_kwargs=(
         (
             "--error-model-fit",
         ),{
-            "help": "--error-model ev11: how to learn a and b. 'elbo' (default): with the rest of the model, on the ELBO. "
+            "help": "--error-model ev11: how to learn a and b. 'heldout' (default): by gradient descent on the "
+                    "predictive probability of the held-out reflections (--holdout-reflections) alone, so the rest of "
+                    "the model sees a and b as constants. 'elbo': with the rest of the model, on the ELBO. "
                     "'online': outside the ELBO, in closed form, from running sums of a weighted least-squares fit of "
                     "the squared residuals against the mean prediction, updated every training step. "
                     "'normal': on the ELBO but with a normal likelihood, while the Student t trains the rest of the "
                     "model (needs a Student t).",
-            "default": "elbo",
-            "choices": ["elbo", "online", "normal"],
+            "default": "heldout",
+            "choices": ["elbo", "online", "normal", "heldout"],
         }
     ),
     (
@@ -89,9 +91,9 @@ args_and_kwargs=(
         (
             "--error-model-burnin",
         ),{
-            "help": "--error-model-fit online: epochs to hold a and b at their starting values before the fit starts "
-                    "accumulating. Default 2.",
-            "default": 2,
+            "help": "--error-model-fit online or heldout: epochs to hold a and b at their starting values before the fit starts "
+                    "accumulating. Default 0.",
+            "default": 0,
             "type": int,
         }
     ),

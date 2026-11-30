@@ -102,13 +102,21 @@ class Standardize(torch.nn.Module):
         if training:
             self.update(data, rows)
         return self.standardize(data)
+def _counted_rows(inputs):
+    """The rows to fold into the moments: new to the stream, and not held out of training (context weight 0)."""
+    rows = inputs.first_pass
+    context = getattr(inputs, 'context_weight', None)
+    if context is None:
+        return rows
+    held_in = context.reshape(-1) > 0
+    return held_in if rows is None else rows.reshape(-1).bool() & held_in
 class StandardizeMetadata(Standardize):
     def __init__(self, units, max_counts=np.inf, epsilon=1e-6, **kwargs):
         kwargs.pop('center', None)
         super().__init__(units, center=True, max_counts=max_counts, epsilon=epsilon)
 
     def forward(self, inputs, training=None):
-        metadata_out = super().forward(inputs.metadata, training=training, rows=inputs.first_pass)
+        metadata_out = super().forward(inputs.metadata, training=training, rows=_counted_rows(inputs))
         return inputs._replace(metadata=metadata_out)
 class StandardizeIntensities(Standardize):
     def __init__(self, units=1, max_counts=np.inf, epsilon=1e-6, **kwargs):
@@ -116,7 +124,7 @@ class StandardizeIntensities(Standardize):
         super().__init__(units, center=False, max_counts=max_counts, epsilon=epsilon)
 
     def forward(self, inputs, training=None):
-        iout = super().forward(inputs.iobs, training=training, rows=inputs.first_pass)
+        iout = super().forward(inputs.iobs, training=training, rows=_counted_rows(inputs))
         sigout = self.standardize(inputs.sigiobs)
         tracking.add_metric(self.mean.squeeze(), "Imean")
         tracking.add_metric(self.std.squeeze(), "Istd")

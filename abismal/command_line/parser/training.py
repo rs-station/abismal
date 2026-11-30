@@ -49,8 +49,9 @@ args_and_kwargs = (
         (
             "--test-fraction",
         ),{
-            "help": "The fraction of images reserved for validation with default 0.01.",
-            "default": 0.10, "type": float,
+            "help": "The fraction of images reserved for validation, instead of --holdout-reflections (set that to "
+                    "0 to use this). Default 0.",
+            "default": 0., "type": float,
         }
     ),
 
@@ -113,4 +114,16 @@ args_and_kwargs = (
         }
     ),
 
+    (
+        (
+            "--holdout-reflections",
+        ),{
+            "help": "Hold this fraction of every image's reflections out of training, default 0.01. They are the "
+                    "validation set, and the Ev11 error model (--error-model-fit heldout or online) is fitted to them "
+                    "alone; they train nothing else. Every image still contributes to the merge. 0 turns this off "
+                    "(then use --test-fraction to validate on held-out images, and another --error-model-fit).",
+            "default": 0.01,
+            "type": float,
+        }
+    ),
 )

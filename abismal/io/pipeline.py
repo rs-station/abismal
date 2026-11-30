@@ -21,6 +21,7 @@ without a framework. The properties that matter to training are kept:
 """
 import queue
 import threading
+import zlib
 from itertools import islice
 
 import numpy as np
@@ -196,7 +197,23 @@ def reservoir_shuffle(iterable, buffer_size, rng=None):
             buffer.pop()
 
 
-def batched(iterable, batch_size, seen=None):
+def holdout_mask(image, fraction, seed=0):
+    """
+    Which of an image's reflections to hold out for validation.
+
+    A fixed fraction, drawn at random but seeded from the image's own miller indices, so the same reflections are
+    held out on every pass without the image having to carry an id, and different reflections on different images.
+    At least one reflection always stays in training, so every image keeps a representation for the scale model.
+    """
+    hkl = np.ascontiguousarray(image[1])
+    rng = np.random.default_rng([zlib.crc32(hkl.tobytes()), seed])
+    mask = rng.random(len(hkl)) < fraction
+    if mask.all():
+        mask[rng.integers(len(mask))] = False
+    return mask
+
+
+def batched(iterable, batch_size, seen=None, holdout_fraction=None, holdout_role=None):
     """Collate consecutive images into `Batch`es of `batch_size` images.
 
     The last batch holds the remainder, like tf.data's `ragged_batch` with
@@ -205,6 +222,12 @@ def batched(iterable, batch_size, seen=None):
     `seen`, a set, is kept up to date with the images handed out (by identity:
     `ImageCache` replays the same objects on every pass) and sets each batch's
     `first_pass`. Without it every image counts as new.
+
+    `holdout_role` 'train' drops each image's held-out reflections (`holdout_mask` with `holdout_fraction`);
+    'validate' keeps every reflection but counts only the held-out ones (loss weight 1, no context) and gives the rest
+    of the image the reverse. 'calibrate' trains like 'train' but keeps the held-out reflections in the batch with
+    neither context nor loss weight, for the error model to fit on (`MergingModel` uses the rows with context weight 0
+    only for that). `seen` is consulted on the cached image itself, before any rows are dropped.
     """
     if batch_size < 1:
         raise ValueError(f"batch_size must be positive, got {batch_size}")
@@ -220,6 +243,16 @@ def batched(iterable, batch_size, seen=None):
             for image in images:
                 first_pass.append(id(image) not in seen)
                 seen.add(id(image))
+        if holdout_role == 'train':
+            images = [tuple(a[~holdout_mask(im, holdout_fraction)] for a in im) for im in images]
+        elif holdout_role == 'validate':
+            held = [holdout_mask(im, holdout_fraction) for im in images]
+            yield Batch.collate(images, first_pass, context_weight=[~h for h in held], loss_weight=held)
+            continue
+        elif holdout_role == 'calibrate':
+            kept = [~holdout_mask(im, holdout_fraction) for im in images]
+            yield Batch.collate(images, first_pass, context_weight=kept, loss_weight=kept)
+            continue
         yield Batch.collate(images, first_pass)
 
 
@@ -351,7 +384,17 @@ class BatchStream:
     every image once however many passes it trains for. Plain iteration, for
     reading the data outside training, neither consults nor changes that.
     """
-    def __init__(self, cache, split='train', batch_size=100, shuffle_buffer_size=0, repeat=False, seed=None):
+    def __init__(self, cache, split='train', batch_size=100, shuffle_buffer_size=0, repeat=False, seed=None,
+                 holdout_fraction=None, holdout_role=None):
+        """
+        `holdout_fraction` and `holdout_role` hold out a fraction of every image's reflections (see `holdout_mask`
+        and `batched`): role 'train' drops them, 'validate' counts only them, 'calibrate' keeps them for the error
+        model alone.
+        """
+        if holdout_role not in (None, 'train', 'validate', 'calibrate'):
+            raise ValueError(f"holdout_role must be 'train', 'validate' or 'calibrate', not {holdout_role!r}")
+        self.holdout_fraction = holdout_fraction
+        self.holdout_role = holdout_role
         self.cache = cache
         self.split = split
         self.batch_size = batch_size
@@ -368,7 +411,7 @@ class BatchStream:
 
     def batches(self, seen=None):
         images = reservoir_shuffle(self.images(), self.shuffle_buffer_size, self.rng)
-        return batched(images, self.batch_size, seen)
+        return batched(images, self.batch_size, seen, self.holdout_fraction, self.holdout_role)
 
     def __iter__(self):
         return self.batches()

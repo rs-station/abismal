@@ -107,6 +107,17 @@ args_and_kwargs = (
         },
     ),
     (
+        ("--no-online-merge",),
+        {
+            "help": "Do not keep the conventional merge alongside training. By default abismal keeps an "
+            "inverse-variance merge of the scaled observations, for the whole data and two halves of the images, as "
+            "decaying sums over about one pass. It adds IML/SIGIML (the merge) to the output and writes CC½, CC* and "
+            "CCanom½ per resolution shell next to each MTZ (asu_*_epoch_*_cchalf.csv).",
+            "action": "store_false",
+            "dest": "online_merge",
+        },
+    ),
+    (
         ("--metadata-noise-factor",),
         {
             "help": "Standard deviation of the Gaussian noise added to the metadata during training. "

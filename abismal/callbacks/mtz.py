@@ -75,6 +75,12 @@ class MtzSaver(Callback):
                 data = self.reindex_dataset(data, anomalous)
             data = self.truncate(data)
             data.write_mtz(f"{self.output_directory}/asu_{asu_id}_epoch_{epoch+1}.mtz")
+            om = self.model.surrogate_posterior.online_merge
+            if om is not None:
+                import pandas as pd
+                table = om.shells(asu_id)
+                pd.DataFrame(table).to_csv(f"{self.output_directory}/asu_{asu_id}_epoch_{epoch+1}_cchalf.csv",
+                                           index=False, float_format='%.5g')
 
 class FriedelMtzSaver(MtzSaver):
     """

@@ -22,8 +22,8 @@ def _q(n, seed=0):
 
 
 def test_flags():
-    fixed, _ = build_cli_model("--scale-prior-mode", "fixed")
-    decoded, _ = build_cli_model()
+    fixed, _ = build_cli_model()
+    decoded, _ = build_cli_model("--scale-prior-mode", "decoded")
     attached, _ = build_cli_model("--scale-prior-mode", "decoded", "--no-scale-prior-detach")
     assert fixed.scale_model.prior_mode == 'fixed' and not hasattr(fixed.scale_model, 'prior_dense')
     assert decoded.scale_model.prior_mode == 'decoded' and decoded.scale_model.prior_detach

@@ -51,16 +51,20 @@ class LocationScale(torch.nn.Module):
         )
 
     @torch.no_grad()
-    def register_metrics(self, ipred, iobs, sigiobs):
-        # ipred is (reflections, mc samples) and iobs, sigiobs are (reflections, 1)
+    def register_metrics(self, ipred, iobs, sigiobs, weight=None):
+        # ipred is (reflections, mc samples) and iobs, sigiobs are (reflections, 1). `weight`, (reflections,),
+        # restricts the correlations to the rows with nonzero weight.
         iobs = iobs * torch.ones_like(ipred)
         sigiobs = sigiobs * torch.ones_like(ipred)
+        rows = None if weight is None else weight[:, None] * torch.ones_like(ipred)
         w = torch.reciprocal(torch.square(sigiobs))
+        if rows is not None:
+            w = w * rows
 
         cc = weighted_pearsonr(iobs, ipred, w, axis=(-2, -1))
         tracking.add_metric(cc, 'wCCpred')
 
-        cc = weighted_pearsonr(iobs, ipred, axis=(-2, -1))
+        cc = weighted_pearsonr(iobs, ipred, rows, axis=(-2, -1))
         tracking.add_metric(cc, 'CCpred')
 
     def forward(self, ipred, iobs, sigiobs):
