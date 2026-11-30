@@ -1,5 +1,6 @@
 import html
 import json
+import math
 import threading
 import glob
 import os
@@ -122,6 +123,15 @@ def _base_metrics(df, predicate):
     ]
 
 
+def _lone_point_marker(values):
+    """A marker for a series with a single point, which a line alone cannot show.
+
+    After the first epoch every series is one point; lines stay unmarked once
+    there are two.
+    """
+    return 'o' if values.notna().sum() == 1 else None
+
+
 def _plot_metrics(ax, df, metrics):
     """One Dark2 colour per metric; solid for training, dashed for validation."""
     import seaborn as sns
@@ -130,11 +140,126 @@ def _plot_metrics(ax, df, metrics):
     # with more than the eight Dark2 provides -- it wraps, but consistently.
     palette = sns.color_palette('Dark2', max(len(metrics), 3))
     for color, base in zip(palette, metrics):
-        ax.plot(df['Epoch'], df[base], color=color, ls='-', label=base)
+        ax.plot(df['Epoch'], df[base], color=color, ls='-', label=base,
+                marker=_lone_point_marker(df[base]))
         val = f'val_{base}'
         if val in df.columns:
-            ax.plot(df['Epoch'], df[val], color=color, ls='--', label=val)
+            ax.plot(df['Epoch'], df[val], color=color, ls='--', label=val,
+                    marker=_lone_point_marker(df[val]))
     ax.grid(which='both', axis='both', ls='-.')
+
+
+_STATUS_RE = re.compile(r'^\[status\] (.+?)\s*$')
+_REFINEMENT_RE = re.compile(r'^\[refinement\] (started|finished|failed|skipped) (\S+)')
+_CYCLE_RE = re.compile(r'^Cycle\s+(\d+)/(\d+):.*Rfree=([0-9.]+)')
+
+
+def _refinement_stage(result_dir):
+    """What a running torchref worker is doing, read from the end of its log.
+
+    The worker's stdout marks each stage as it starts; the last marker seen is the
+    stage it is in.
+    """
+    try:
+        lines = (Path(result_dir) / 'stdout.txt').read_text().splitlines()
+    except OSError:
+        return 'starting'
+    stage = 'setting up'
+    for line in lines:
+        cycle = _CYCLE_RE.match(line)
+        if cycle:
+            stage = f'macrocycle {cycle.group(1)}/{cycle.group(2)} (R<sub>free</sub> {cycle.group(3)})'
+        elif 'fitting SIMU' in line or line.lstrip().startswith('sigma='):
+            stage = 'fitting the ADP restraint weight'
+        elif 'rigid-body' in line or line.startswith('Rigid body'):
+            stage = 'rigid-body refinement'
+        elif 'anomalous peaks' in line or line.startswith('peak_local_max'):
+            stage = 'finding anomalous peaks'
+    return stage
+
+
+def _epoch_of(name):
+    try:
+        return int(name.rsplit('_epoch_', 1)[-1])
+    except ValueError:
+        return None
+
+
+_R_WORKER = re.compile(r'^R(work|free)=([0-9.]+)\s*$', re.M)
+_R_PHENIX = re.compile(r'Final R-work = ([0-9.]+), R-free = ([0-9.]+)')
+
+
+def _refinement_r_factors(result_dir):
+    """(Rwork, Rfree) of one refinement result directory, or None.
+
+    The torchref worker prints them as its last `Rwork=` and `Rfree=` lines.
+    Not its PDB header: torchref before 0.7.0 copied REMARK 3 from the input
+    model, so the header there reports the starting model's R values. phenix
+    logs `Final R-work = ..., R-free = ...`, and writes the same numbers into
+    its model's REMARK 3, read here when the log is gone.
+    """
+    d = Path(result_dir)
+    if d.name.startswith('torchref'):
+        try:
+            found = dict(_R_WORKER.findall((d / 'stdout.txt').read_text()))
+        except OSError:
+            return None
+        if 'work' in found and 'free' in found:
+            return float(found['work']), float(found['free'])
+        return None
+    for log in sorted(d.glob('*.log')):
+        try:
+            matches = _R_PHENIX.findall(log.read_text())
+        except OSError:
+            continue
+        if matches:
+            return tuple(float(v) for v in matches[-1])
+    for pdb in sorted(d.glob('*.pdb')):
+        try:
+            import gemmi
+            refinement = gemmi.read_pdb(str(pdb)).meta.refinement
+        except Exception:
+            continue
+        # gemmi reports a value missing from the header as NaN, which is truthy.
+        if refinement and all(math.isfinite(v) and v > 0 for v in (refinement[0].r_work, refinement[0].r_free)):
+            return refinement[0].r_work, refinement[0].r_free
+    return None
+
+
+def _draw_r_factors(ax, data):
+    """Rwork (solid) and Rfree (dashed) against epoch, one colour per refinement."""
+    import seaborn as sns
+
+    series = list(dict.fromkeys(data['Refinement']))
+    palette = sns.color_palette('Dark2', max(len(series), 3))
+    for color, name in zip(palette, series):
+        rows = data[data['Refinement'] == name].sort_values('Epoch')
+        suffix = f' ({name})' if len(series) > 1 else ''
+        for column, ls in (('Rwork', '-'), ('Rfree', '--')):
+            ax.plot(rows['Epoch'], rows[column], color=color, ls=ls,
+                    label=column + suffix, marker=_lone_point_marker(rows[column]))
+    ax.set_xlabel('Epoch')
+    ax.set_ylabel('R')
+    ax.grid(which='both', axis='both', ls='-.')
+    ax.legend(fontsize='small', framealpha=0.85)
+
+
+def _draw_peaks(ax, peak_data):
+    """Anomalous peak height against epoch: colour by atom type, line style by
+    residue. A site with a single epoch so far -- every site after the first --
+    also gets a marker, since a one-point line draws nothing."""
+    import seaborn as sns
+
+    # Explicit orders, so the markers below take the same colours as the lines.
+    hue_order = sorted(peak_data['AtomType'].unique())
+    style_order = list(dict.fromkeys(peak_data['Residue']))
+    common = dict(x='Epoch', y='peakz', hue='AtomType', style='Residue',
+                  palette='Dark2', hue_order=hue_order, style_order=style_order, ax=ax)
+    sns.lineplot(peak_data, **common)
+    epochs_seen = peak_data.groupby('Residue')['Epoch'].transform('nunique')
+    lone = peak_data[epochs_seen == 1]
+    if not lone.empty:
+        sns.scatterplot(lone, legend=False, s=70, **common)
 
 
 class AbismalRunner:
@@ -192,6 +317,12 @@ class AbismalRunner:
         self.progress_label = widgets.Label(
             'Waiting...', layout=widgets.Layout(min_width='120px')
         )
+        # What the run is doing, from its `[status]` lines (abismal.status).
+        self.status_label = widgets.HTML('')
+        # Refinements by result directory name -> 'started' | 'finished' |
+        # 'failed' | 'skipped', from the `[refinement]` lines.
+        self._refinements = {}
+        self.refinement_status = widgets.HTML('')
         self.stop_button = widgets.Button(
             description='Stop',
             button_style='danger',
@@ -206,6 +337,14 @@ class AbismalRunner:
             value="<b>Anomalous Peak Heights</b>",
             layout=widgets.Layout(display='none'),
         )
+        # Beside the peak heights, and likewise hidden until a refinement has
+        # finished; every refinement reports R values, anomalous or not.
+        self.r_factors_widget = widgets.Output()
+        self.r_factors_label = widgets.HTML(
+            value="<b>R<sub>work</sub> / R<sub>free</sub></b>",
+            layout=widgets.Layout(display='none'),
+        )
+        self._r_factors_signature = None
         if has_phenix:
             self._viewer_id = str(uuid.uuid4())
             self._viewer_initialized = False
@@ -346,14 +485,20 @@ class AbismalRunner:
         sections = [
             widgets.HTML("<b>Progress</b>"),
             progress_row,
+            self.status_label,
             widgets.HTML("<b>Training History</b>"),
             self.history_widget,
-            self.peaks_label,
-            self.peaks_widget,
+            # Side by side where there is room, the peaks below the R values where
+            # there is not.
+            widgets.HBox([
+                widgets.VBox([self.r_factors_label, self.r_factors_widget]),
+                widgets.VBox([self.peaks_label, self.peaks_widget]),
+            ], layout=widgets.Layout(flex_flow='row wrap')),
         ]
         if self.has_phenix:
             sections += [
                 widgets.HTML("<b>Refinement Results</b>"),
+                self.refinement_status,
                 self.viewer_label,
                 self.viewer_widget,
                 self._js_widget,
@@ -477,10 +622,14 @@ class AbismalRunner:
                     (self.log_widget, ['value']),
                     (self.progress_widget, ['value', 'max', 'bar_style']),
                     (self.progress_label, ['value']),
+                    (self.status_label, ['value']),
+                    (self.refinement_status, ['value']),
                     (self.stop_button, ['disabled']),
                     (self.history_widget, ['outputs']),
                     (self.peaks_label.layout, ['display']),
                     (self.peaks_widget, ['outputs']),
+                    (self.r_factors_label.layout, ['display']),
+                    (self.r_factors_widget, ['outputs']),
                 ]
                 if self.has_phenix:
                     widgets_and_traits += [
@@ -523,6 +672,54 @@ class AbismalRunner:
             'metadata': {},
         },)
 
+    def _handle_line(self, line):
+        """Pick the run's `[status]` and `[refinement]` lines out of its output."""
+        m = _STATUS_RE.match(line)
+        if m:
+            text = f'<span style="color:#555">{html.escape(m.group(1))}</span>'
+            self._run_on_main_thread(lambda: setattr(self.status_label, 'value', text))
+            return
+        m = _REFINEMENT_RE.match(line)
+        if m:
+            event, name = m.groups()
+            # A skipped epoch only replaces nothing: it never ran.
+            if event != 'skipped' or name not in self._refinements:
+                self._refinements[name] = event
+            self._render_refinements()
+
+    def _render_refinements(self):
+        """List the running refinements with their current stage, and a summary of
+        the rest, under Refinement Results."""
+        if not self._refinements:
+            return
+        by_epoch = sorted(self._refinements.items(), key=lambda kv: (_epoch_of(kv[0]) or 0, kv[0]))
+        several = len({name.split('_asu_')[0] for name, _ in by_epoch}) > 1
+        def label(name):
+            epoch = _epoch_of(name)
+            prefix = f'{name.split("_asu_")[0]}, ' if several else ''
+            return f'{prefix}epoch {epoch}'
+        lines = []
+        for name, state in by_epoch:
+            if state == 'started':
+                stage = _refinement_stage(os.path.join(self.out_dir, name))
+                lines.append(f'&#9654; <b>{html.escape(label(name))}</b>: {stage}')
+        done = [label(n) for n, s in by_epoch if s == 'finished']
+        failed = [n for n, s in by_epoch if s == 'failed']
+        skipped = [label(n) for n, s in by_epoch if s == 'skipped']
+        if done:
+            lines.append(f'Finished: {len(done)} (latest {html.escape(done[-1])})')
+        for name in failed:
+            lines.append(
+                f'<span style="color:#b00">Failed: {html.escape(label(name))} '
+                f'(see {html.escape(os.path.join(name, "stderr.txt"))})</span>'
+            )
+        if skipped:
+            lines.append(f'Skipped while another was running: {", ".join(map(html.escape, skipped))}')
+        if not any(s == 'started' for _, s in by_epoch):
+            lines.insert(0, 'No refinement running')
+        value = '<div style="line-height:1.5">' + '<br>'.join(lines) + '</div>'
+        self._run_on_main_thread(lambda: setattr(self.refinement_status, 'value', value))
+
     def _update_progress(self, cur, total):
         def apply():
             self.progress_widget.max = total
@@ -549,6 +746,7 @@ class AbismalRunner:
                 line = f.readline()
                 if line:
                     self._append_log(line)
+                    self._handle_line(line)
                     m = epoch_re.match(line)
                     if m:
                         self._update_progress(int(m.group(1)), int(m.group(2)))
@@ -558,6 +756,7 @@ class AbismalRunner:
                     # Process done — drain any lines written just before exit.
                     for line in f:
                         self._append_log(line)
+                        self._handle_line(line)
                         m = epoch_re.match(line)
                         if m:
                             self._update_progress(
@@ -576,11 +775,13 @@ class AbismalRunner:
                     self.progress_widget.value = self.progress_widget.max
                     self.progress_widget.bar_style = 'success'
                     self.progress_label.value = 'Finished'
+                    self.status_label.value = ''
                 self._run_on_main_thread(finish_ok)
             else:
                 def finish_fail(rc=rc):
                     self.progress_widget.bar_style = 'danger'
                     self.progress_label.value = f'Failed (exit {rc})'
+                    self.status_label.value = ''
                 self._run_on_main_thread(finish_fail)
         else:
             def finish_unknown():
@@ -617,6 +818,9 @@ class AbismalRunner:
         if self.has_phenix:
             self._update_viewer()
             self._update_peaks()
+            self._update_r_factors()
+            # The stage of a running refinement changes without a line in our log.
+            self._render_refinements()
 
     def _update_history(self):
         history_file = Path(self.out_dir) / "history.csv"
@@ -673,12 +877,9 @@ class AbismalRunner:
         from matplotlib.figure import Figure
 
         with _FIGURE_LOCK:
-            fig = Figure(figsize=(7, 4))
+            fig = Figure(figsize=(6, 3.6))
             ax = fig.subplots()
-            sns.lineplot(
-                peak_data, x='Epoch', y='peakz', hue='AtomType', style='Residue',
-                palette='Dark2', ax=ax,
-            )
+            _draw_peaks(ax, peak_data)
             sns.move_legend(ax, 'upper left', bbox_to_anchor=(1, 1))
             ax.grid(which='both', axis='both', ls='-.')
             ax.set_ylabel(r"Anomalous Peak Height ($\sigma$)")
@@ -688,6 +889,57 @@ class AbismalRunner:
         self._peaks_signature = signature
         self._run_on_main_thread(
             lambda: setattr(self.peaks_label.layout, 'display', '')
+        )
+
+    def _result_dirs(self):
+        """Every refinement result directory under out_dir, either backend."""
+        dirs = []
+        for prefix in ("eff", "torchref"):
+            dirs.extend(glob.glob(str(Path(self.out_dir) / f"{prefix}_*_asu_*_epoch_*")))
+        return sorted(dirs)
+
+    def _read_r_factors(self):
+        """Rwork and Rfree per finished refinement, tagged with epoch and with the
+        refinement ("torchref_0", "eff_1", ...) for runs that refine more than one
+        model. None if there are none yet."""
+        rows = []
+        for d in self._result_dirs():
+            name, _, epoch = Path(d).name.partition('_asu_')
+            try:
+                epoch = int(epoch.split('_epoch_')[-1])
+            except ValueError:
+                continue
+            r = _refinement_r_factors(d)
+            if r is not None:
+                rows.append({'Refinement': name, 'Epoch': epoch, 'Rwork': r[0], 'Rfree': r[1]})
+        return pd.DataFrame(rows) if rows else None
+
+    def _update_r_factors(self):
+        """Plot Rwork and Rfree against epoch beside the peak heights."""
+        dirs = self._result_dirs()
+        if not dirs:
+            return
+        # Redraw only when a result has appeared or changed, as for the peaks.
+        signature = tuple(
+            (f, _mtime(f)) for d in dirs
+            for f in sorted(glob.glob(os.path.join(d, 'stdout.txt')) + glob.glob(os.path.join(d, '*.log')))
+        )
+        if signature == self._r_factors_signature:
+            return
+        data = self._read_r_factors()
+        if data is None:
+            return
+
+        from matplotlib.figure import Figure
+
+        with _FIGURE_LOCK:
+            fig = Figure(figsize=(3.6, 3.6))
+            _draw_r_factors(fig.subplots(), data)
+            fig.tight_layout()
+            self._show_figure(self.r_factors_widget, fig)
+        self._r_factors_signature = signature
+        self._run_on_main_thread(
+            lambda: setattr(self.r_factors_label.layout, 'display', '')
         )
 
     def _peaks_files(self):
@@ -819,10 +1071,17 @@ class AbismalRunner:
 
         if not self._viewer_initialized:
             # First render: create the iframe; subsequent renders will postMessage it.
+            #
+            # Not marked `isolated`: iframe_html is already sealed in its own srcdoc
+            # iframe, and JupyterLab honours `isolated` by wrapping the output in a
+            # second one. The reload broadcast below reaches only the iframes in the
+            # notebook's own document, so with the extra frame it stopped at the
+            # wrapper and the viewer stayed on its first epoch while the label
+            # above it kept advancing.
             self.viewer_widget.outputs = ({
                 'output_type': 'display_data',
                 'data': {'text/html': viewer.iframe_html},
-                'metadata': {'text/html': {'isolated': True}},
+                'metadata': {},
             },)
             self._viewer_initialized = True
         else:
@@ -864,6 +1123,10 @@ class AbismalRunner:
             time.sleep(self.poll_interval)
             prev = self._last_pdb
             self._update_viewer()
+            # Refinements usually finish after training, so the charts follow too;
+            # each redraws only when its files have changed.
+            self._update_peaks()
+            self._update_r_factors()
             if self._last_pdb == prev:
                 unchanged += 1
             else:
