@@ -99,7 +99,9 @@ args_and_kwargs = (
         (
             "--space-group",
         ),{
-            "help": "Use the specified space group instead of P1.",
+            "help": "The space group to merge in. By default, that of --reference-mtz if given, else the one the "
+                    "inputs record (MTZ and DIALS files; CrystFEL streams record none, so they need this or "
+                    "--reference-mtz).",
             "type": str,
             "default" : None,
         }

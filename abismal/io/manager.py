@@ -1,8 +1,12 @@
 from itertools import chain
 from reciprocalspaceship.decorators import spacegroupify,cellify
 from abismal.io.pipeline import ImageCache, BatchStream
+import logging
 import numpy as np
 import reciprocalspaceship as rs
+from abismal.status import status
+
+logger = logging.getLogger(__name__)
 
 # TODO: refactor this filetype control flow into abismal.io
 _file_endings = {
@@ -49,6 +53,33 @@ def calibrates_on_heldout(args):
     """Whether training batches carry the held-out reflections for the error model: Ev11 fitted outside the ELBO."""
     return bool(getattr(args, 'holdout_reflections', None)) and getattr(args, 'error_model', None) == 'ev11' and \
         getattr(args, 'error_model_fit', None) in ('online', 'heldout') and not getattr(args, 'fix_error_model', False)
+
+
+def reference_spacegroup(reference_mtz):
+    """The space group of a reference MTZ (--reference-mtz), or None without one or if it records none."""
+    if reference_mtz is None:
+        return None
+    import gemmi
+    sg = gemmi.read_mtz_file(str(reference_mtz)).spacegroup
+    return None if sg is None else sg.xhm()
+
+
+def low_symmetry_warning(cell, spacegroup):
+    """
+    A warning if `spacegroup` is P 1 (or P -1) on a lattice with more symmetry, else None. The merge is then in a
+    group that does not average symmetry-equivalent reflections, and every image is tried under each of the
+    lattice's settings: slow, and a much harder choice than the true one.
+    """
+    import gemmi
+    sg = gemmi.SpaceGroup(spacegroup) if isinstance(spacegroup, str) else spacegroup
+    if sg.number not in (1, 2):
+        return None
+    ops = gemmi.find_twin_laws(gemmi.UnitCell(*cell.parameters), sg, 3.0, False)
+    if len(ops) == 0:
+        return None
+    return (f"Merging in {sg.xhm()}, but the lattice has more symmetry: each image will be tried in "
+            f"{len(ops) + 1} indexing settings. If the crystal's space group is higher, pass --space-group "
+            f"(or --reference-mtz with an MTZ in that space group).")
 
 
 class DataManager:
@@ -99,12 +130,18 @@ class DataManager:
 
     @classmethod
     def from_parser(cls, parser):
+        spacegroup = parser.space_group
+        if spacegroup is None:
+            # An isomorphous reference defines the setting; use its space group too.
+            spacegroup = reference_spacegroup(getattr(parser, 'reference_mtz', None))
+            if spacegroup is not None:
+                status(f"Space group {spacegroup}, from the reference MTZ")
         return cls(
             inputs = parser.inputs,
             mtz_metadata = _split_metadata_keys(parser.mtz_metadata),
             dmin = parser.dmin,
             cell = parser.cell, 
-            spacegroup = parser.space_group,
+            spacegroup = spacegroup,
             num_cpus = parser.num_cpus,
             separate = parser.separate,
             wavelength = parser.wavelength,
@@ -221,10 +258,18 @@ class DataManager:
                 "Mixing filetypes is not supported."
             )
         if self.spacegroup is None:
-            if hasattr(loader, 'spacegroup'):
+            if getattr(loader, 'spacegroup', None) is not None:
                 self.spacegroup = loader.spacegroup
             else:
-                self.spacegroup = 'P1'
+                # CrystFEL streams record no space group. Merging them in P 1 is almost never what is wanted, and
+                # silently doing so made runs slow (every lattice setting tried) and wrong (no symmetry averaging).
+                raise ValueError(
+                    "The inputs do not record a space group. Pass --space-group, or --reference-mtz with an MTZ "
+                    "in the crystal's space group.")
+        warning = low_symmetry_warning(self.cell, self.spacegroup)
+        if warning is not None:
+            logger.warning(warning)
+            status("WARNING: " + warning)
 
         self.num_asus = asu_id
         if not self.separate:

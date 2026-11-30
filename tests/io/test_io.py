@@ -180,6 +180,9 @@ def test_datamanager(
 
     if double and separate:
         kwargs['separate'] = True
+    if file_format == 'stream':
+        # Streams record no space group (tetragonal lysozyme).
+        kwargs['spacegroup'] = 'P 43 21 2'
 
 
     from abismal.io.manager import DataManager

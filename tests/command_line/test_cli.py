@@ -142,7 +142,7 @@ def test_dials(stills_expt, stills_refl):
     )
 
 def test_stream(stills_stream):
-    flags = base_flags
+    flags = base_flags + ("--space-group=P43212",)
     files = [
         stills_stream,
     ]
