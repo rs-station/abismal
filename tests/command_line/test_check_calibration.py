@@ -99,3 +99,13 @@ def test_find_checkpoints(tmp_path):
         pit.find_checkpoints(str(tmp_path), ['5'])
     assert pit.find_checkpoints(str(tmp_path / 'epoch_2.pt'), None)[0][0] == 2
 
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_a_model_on_the_gpu_scores_the_cpu_rows_collect_returns():
+    """collect() returns CPU tensors while a checkpoint loaded onto a GPU keeps Ev11's a and b there."""
+    L, ipred, sig, iobs = _ev11_data()
+    on_cpu = pit.predictive(L, ipred, sig)
+    on_gpu = pit.predictive(L.cuda(), ipred, sig)
+    for a, b in zip(on_cpu[1:], on_gpu[1:]):
+        np.testing.assert_allclose(a, b, rtol=1e-12)

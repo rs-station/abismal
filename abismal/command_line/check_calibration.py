@@ -38,8 +38,11 @@ def predictive(likelihood, ipred, sigiobs):
     import torch
     from scipy import stats
     from abismal.likelihood import Ev11Likelihood
-    ipred = ipred.detach().double()
-    sig = sigiobs.detach().double()
+    # On the likelihood's device: collect() hands back CPU tensors, while a model loaded onto a GPU keeps its error
+    # model's parameters (Ev11's a and b) there.
+    dev = next(iter(list(likelihood.parameters()) + list(likelihood.buffers())), ipred).device
+    ipred = ipred.detach().double().to(dev)
+    sig = sigiobs.detach().double().to(dev)
     spread = ipred.var(-1, correction=1)
     if isinstance(likelihood, Ev11Likelihood):
         nu = likelihood.degrees_of_freedom
