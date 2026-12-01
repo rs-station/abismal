@@ -89,6 +89,20 @@ def test_every_option_reaches_the_worker(tmp_path, spawned):
     assert _argv_value(argv, "--r-free-mtz").endswith("rfree.mtz")
 
 
+def test_refine_xyz_flag_only_when_asked(tmp_path, spawned):
+    _runner(tmp_path).run_torchref(0)
+    assert "--refine-xyz" not in spawned[-1][0]
+    _runner(tmp_path, refine_xyz=True).run_torchref(1)
+    assert "--refine-xyz" in spawned[-1][0]
+
+
+def test_the_cli_passes_torchref_refine_xyz():
+    from abismal.command_line.parser import parser
+    base = ["-o", "x", "-d", "4", "in.mtz"]
+    assert parser.parse_args(base).torchref_refine_xyz is False
+    assert parser.parse_args(base + ["--torchref-refine-xyz"]).torchref_refine_xyz is True
+
+
 def test_rigid_body_flag_only_when_disabled(tmp_path, spawned):
     _runner(tmp_path, rigid_body=True).run_torchref(0)
     assert "--no-rigid-body" not in spawned[0][0]

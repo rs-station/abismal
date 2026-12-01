@@ -153,6 +153,7 @@ def main(args=None):
                 rigid_body_iter=parser.torchref_rigid_body_iter,
                 allow_overlap=parser.torchref_allow_overlap,
                 num_cpus=parser.torchref_num_cpus,
+                refine_xyz=parser.torchref_refine_xyz,
             )
             callbacks.append(torchref_runner)
 

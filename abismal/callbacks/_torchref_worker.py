@@ -1032,7 +1032,7 @@ def find_anomalous_peaks(refined_mtz, pdb_file, out_csv,
 def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
         z_score_cutoff=Z_SCORE_CUTOFF, r_free_mtz=None, r_free_value=None,
         wavelength=None, adp_mode="auto", adp_aniso_sigma="auto",
-        rigid_body=True, rigid_body_iter=RIGID_BODY_ITER):
+        rigid_body=True, rigid_body_iter=RIGID_BODY_ITER, refine_xyz=False):
     import torch
     from torchref import LBFGSRefinement
 
@@ -1114,7 +1114,11 @@ def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
     # refine_xyz() step: the benchmark's phenix protocol also refines only
     # `rigid_body` + `individual_adp`, and letting torchref move coordinates
     # lowered Rwork while raising Rfree (0.1576/0.1761 against 0.1671/0.1628
-    # on hewl) -- overfitting, not a better model.
+    # on hewl) -- overfitting, not a better model. That is for a model refined
+    # against these crystals. One from another crystal form has to move to fit
+    # them, and --refine-xyz adds the coordinate step back: for an ALDH1B1
+    # serial data set against 7MJC (cell 3-4% smaller, 100 K), Rfree went from
+    # 0.358 to 0.242 at 2.8 A.
     #
     # get_scales() is a *cold* start: it replaces log_scale and rebuilds the
     # solvent and anisotropy terms, discarding the scale the previous cycle
@@ -1141,6 +1145,8 @@ def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
         if getattr(ref.scaler, "solvent", None) is not None:
             ref.scaler.solvent.update_solvent()
         ref.refine_scaler()
+        if refine_xyz:
+            ref.refine_xyz()
         ref.refine_adp()
         rw, rf = ref.get_rfactor()
         audit = restraint_audit(ref, spec)
@@ -1268,6 +1274,12 @@ def main(argv=None):
              "anomalous correction. Omitted leaves torchref's default (1.0). "
              "0 disables anomalous refinement and forces a Friedel-merged read.",
     )
+    p.add_argument(
+        "--refine-xyz",
+        action="store_true",
+        help="Also refine atomic coordinates in each macrocycle, for a model "
+             "from a different crystal form. Off by default.",
+    )
     args = p.parse_args(argv)
     run(
         args.mtz,
@@ -1283,6 +1295,7 @@ def main(argv=None):
         adp_aniso_sigma=args.adp_aniso_sigma,
         rigid_body=args.rigid_body,
         rigid_body_iter=args.rigid_body_iter,
+        refine_xyz=args.refine_xyz,
     )
 
 

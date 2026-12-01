@@ -34,7 +34,7 @@ class TorchRefRunner(Callback):
                  wavelength: float = None, adp_mode: str = 'auto',
                  adp_aniso_sigma: str = 'auto', rigid_body: bool = True,
                  rigid_body_iter: int = 30, allow_overlap: bool = False,
-                 num_cpus: int = 2,
+                 num_cpus: int = 2, refine_xyz: bool = False,
                  *args, **kwargs):
         self.output_prefix = output_prefix
         self.asu_id = asu_id
@@ -51,6 +51,7 @@ class TorchRefRunner(Callback):
         self.rigid_body = rigid_body
         self.rigid_body_iter = rigid_body_iter
         self.allow_overlap = allow_overlap
+        self.refine_xyz = refine_xyz
         if num_cpus < 1:
             raise ValueError(f"num_cpus must be at least 1, not {num_cpus}")
         self.num_cpus = num_cpus
@@ -213,6 +214,8 @@ class TorchRefRunner(Callback):
                     "--rigid-body-iter", str(self.rigid_body_iter)]
         if not self.rigid_body:
             command += ["--no-rigid-body"]
+        if self.refine_xyz:
+            command += ["--refine-xyz"]
 
         stderr = join(result_dir, "stderr.txt")
         stdout = join(result_dir, "stdout.txt")

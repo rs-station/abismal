@@ -155,6 +155,18 @@ args_and_kwargs = (
 
     (
         (
+            "--torchref-refine-xyz",
+        ), {
+            "action": "store_true",
+            "default": False,
+            "help": "Also refine atomic coordinates in each torchref macrocycle (off by default). Use it when the "
+                    "model comes from a different crystal form, whose atoms need to move to fit these data; a model "
+                    "refined against these crystals already fits, and moving it only overfits.",
+        }
+    ),
+
+    (
+        (
             "--torchref-z-score",
         ), {
             "type": float,
