@@ -110,6 +110,7 @@ abismal = "abismal.command_line.abismal:main"
 "abismal.cchalf" = "abismal.command_line.cchalf:main"
 "abismal.friedelize" = "abismal.command_line.friedelize:main"
 "abismal.plot_history" = "abismal.command_line.plot_history:main"
+"abismal.plot_cchalf" = "abismal.command_line.plot_cchalf:main"
 "abismal.check_calibration" = "abismal.command_line.check_calibration:main"
 # Copies the packaged notebook into the current directory and starts JupyterLab
 # on it, so there is no path to know and nothing to symlink.

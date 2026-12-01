@@ -1,0 +1,181 @@
+"""
+Plots of the per-shell tables abismal writes every epoch (asu_<id>_epoch_<n>_cchalf.csv, or _completeness.csv
+without the online merge): CC½ and CCanom½, completeness and multiplicity against resolution. Shared by the GUI and
+`abismal.plot_cchalf`. Everything draws onto axes it is handed, so callers choose pyplot or a bare Figure.
+"""
+import glob
+import os
+import re
+
+import numpy as np
+
+_TABLE = re.compile(r'asu_(\d+)_epoch_(\d+)_(cchalf|completeness)\.csv$')
+
+# Round resolutions to put ticks at, in Å.
+_NICE_D = np.array([50, 20, 10, 8, 6, 5, 4, 3.5, 3, 2.8, 2.6, 2.5, 2.4, 2.2, 2, 1.8, 1.7, 1.6, 1.5, 1.4, 1.3, 1.2, 1.1, 1.0,
+                    0.9, 0.8, 0.7])
+
+
+def shell_table_files(out_dir, asu_id=0):
+    """{epoch: path} of one ASU's per-epoch shell tables under an abismal output directory."""
+    files = {}
+    for path in glob.glob(os.path.join(str(out_dir), f"asu_{asu_id}_epoch_*_*.csv")):
+        m = _TABLE.search(os.path.basename(path))
+        if m and int(m.group(1)) == asu_id:
+            files[int(m.group(2))] = path
+    return files
+
+
+def read_shell_tables(files):
+    """{epoch: DataFrame} from {epoch: path}, skipping any that cannot be read yet (still being written)."""
+    import pandas as pd
+    tables = {}
+    for epoch, path in files.items():
+        try:
+            t = pd.read_csv(path)
+        except Exception:
+            continue
+        if {'dmax', 'dmin'} <= set(t.columns) and not t.empty:
+            tables[epoch] = t
+    return tables
+
+
+def q_mid(t):
+    """The middle of each shell in q = 1/d²."""
+    return 0.5 * (1. / np.asarray(t['dmax'], float) ** 2 + 1. / np.asarray(t['dmin'], float) ** 2)
+
+
+def resolution_axis(ax, t):
+    """
+    Label an x axis in q = 1/d² with resolutions in Å, at round values that do not crowd each other, over the
+    shells' full range (their edges, not their middles, so dmin itself gets a tick).
+    """
+    from matplotlib.ticker import FuncFormatter
+    qlo = 1. / np.nanmax(np.asarray(t['dmax'], float)) ** 2
+    qhi = 1. / np.nanmin(np.asarray(t['dmin'], float)) ** 2
+    ticks = 1. / _NICE_D ** 2
+    ticks = ticks[(ticks >= qlo * (1 - 1e-3)) & (ticks <= qhi * (1 + 1e-3))]   # dmin is 2.5001, not 2.5
+    kept = []
+    for x in ticks[::-1]:                 # from dmin out, dropping any closer than 8% of the axis to the last kept
+        if not kept or kept[-1] - x > 0.08 * (qhi - qlo):
+            kept.append(x)
+    if len(kept) >= 2:
+        ax.set_xticks(sorted(kept))
+    pad = 0.02 * (qhi - qlo)
+    ax.set_xlim(qlo - pad, qhi + pad)
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f'{1. / np.sqrt(x):.3g}' if x > 0 else ''))
+    ax.set_xlabel('Resolution (Å)')
+    ax.grid(which='both', axis='both', ls='-.')
+
+
+def _legend(ax, outside):
+    if outside:
+        ax.legend(fontsize='small', framealpha=0.85, loc='upper left', bbox_to_anchor=(1, 1))
+    else:
+        ax.legend(fontsize='small', framealpha=0.85)
+
+
+def draw_cchalf(ax, tables, threshold=0.3, epoch=None, legend_outside=True):
+    """
+    CC½ against resolution, {epoch: DataFrame}. `epoch` (default the latest) in colour, with CCanom½ dashed for
+    anomalous data; the epochs before it as faint grey lines, to show it converging. A dotted line marks `threshold`
+    (the --final-cchalf the final output is cut at), and a vertical one where CC½ falls to it.
+    """
+    from abismal.merging.statistics import cchalf_cutoff
+
+    tables = {e: t for e, t in tables.items() if 'cchalf' in t}
+    if not tables:
+        raise ValueError("no CC1/2 in these tables (was the online merge off?)")
+    epochs = sorted(tables)
+    latest = epochs[-1] if epoch is None else epoch
+    if latest not in tables:
+        raise ValueError(f"no table for epoch {latest}; there are epochs {epochs[0]}-{epochs[-1]}")
+    earlier = [e for e in epochs if e < latest]
+    for i, e in enumerate(earlier):
+        t = tables[e]
+        ax.plot(q_mid(t), t['cchalf'], color='0.75', lw=0.8, zorder=1,
+                label='CC½, earlier epochs' if i == 0 else None)
+    t = tables[latest]
+    q = q_mid(t)
+    ax.plot(q, t['cchalf'], color='C0', lw=2, marker='o', ms=3, label=f'CC½, epoch {latest}', zorder=3)
+    if 'ccanomhalf' in t and np.isfinite(np.asarray(t['ccanomhalf'], float)).any():
+        ax.plot(q, t['ccanomhalf'], color='C3', lw=1.5, ls='--', marker='o', ms=3,
+                label=f'CCanom½, epoch {latest}', zorder=3)
+    if threshold:
+        ax.axhline(threshold, color='0.4', ls=':', lw=1, label=f'CC½ = {threshold:g}')
+        d, _ = cchalf_cutoff({k: np.asarray(t[k], float) for k in ('dmax', 'dmin', 'cchalf')}, threshold)
+        if d is not None:
+            ax.axvline(1. / d ** 2, color='0.4', ls=':', lw=1)
+            ax.annotate(f'{d:.2f} Å', (1. / d ** 2, 0.), xycoords=('data', 'axes fraction'), xytext=(3, 3),
+                        textcoords='offset points', va='bottom', fontsize='small', color='0.3')
+    resolution_axis(ax, t)
+    ax.set_ylabel('CC')
+    values = np.concatenate([np.asarray(t[k], float) for k in ('cchalf', 'ccanomhalf') if k in t])
+    lowest = np.nanmin(values) if np.isfinite(values).any() else 0.
+    ax.set_ylim(min(-0.05, lowest - 0.05), 1.05)
+    _legend(ax, legend_outside)
+    return latest
+
+
+def draw_completeness(ax, table, legend_outside=True):
+    """Completeness (and anomalous completeness, for anomalous data) against resolution, in percent."""
+    q = q_mid(table)
+    ax.plot(q, 100 * np.asarray(table['completeness'], float), color='C0', lw=2, marker='o', ms=3,
+            label='Completeness')
+    if 'anom_completeness' in table:
+        ax.plot(q, 100 * np.asarray(table['anom_completeness'], float), color='C3', lw=1.5, ls='--', marker='o',
+                ms=3, label='Anomalous completeness')
+    resolution_axis(ax, table)
+    ax.set_ylabel('Completeness (%)')
+    ax.set_ylim(0, 105)
+    _legend(ax, legend_outside)
+
+
+def draw_multiplicity(ax, table, legend_outside=True):
+    """Observations per measured reflection against resolution."""
+    q = q_mid(table)
+    ax.plot(q, table['multiplicity'], color='C2', lw=2, marker='o', ms=3, label='Multiplicity')
+    resolution_axis(ax, table)
+    ax.set_ylabel('Multiplicity')
+    ax.set_ylim(bottom=0)
+    _legend(ax, legend_outside)
+
+
+def shells_figure(tables, threshold=0.3, epoch=None, statistics=True, figure=None):
+    """
+    A figure of CC½ against resolution, with completeness and multiplicity beside it if `statistics`. Panels whose
+    columns the tables lack (CC½ without the online merge, multiplicity without observation counts) are left out.
+    `figure(figsize=...)` makes the figure: a bare matplotlib Figure by default, `pyplot.figure` to show it.
+    """
+    if figure is None:
+        from matplotlib.figure import Figure as figure
+    epochs = sorted(tables)
+    if not epochs:
+        raise ValueError("no shell tables")
+    epoch = epochs[-1] if epoch is None else epoch
+    if epoch not in tables:
+        raise ValueError(f"no table for epoch {epoch}; there are epochs {epochs[0]}-{epochs[-1]}")
+    t = tables[epoch]
+    panels = []
+    if 'cchalf' in t:
+        panels.append('cchalf')
+    if statistics and 'completeness' in t:
+        panels.append('completeness')
+    if statistics and 'multiplicity' in t and np.isfinite(np.asarray(t['multiplicity'], float)).any():
+        panels.append('multiplicity')
+    if not panels:
+        raise ValueError("nothing to plot in these tables")
+    fig = figure(figsize=(5.2 * len(panels), 3.8))
+    axes = np.atleast_1d(fig.subplots(1, len(panels)))
+    for ax, panel in zip(axes, panels):
+        if panel == 'cchalf':
+            draw_cchalf(ax, tables, threshold, epoch, legend_outside=False)
+            ax.set_title('CC½')
+        elif panel == 'completeness':
+            draw_completeness(ax, t, legend_outside=False)
+            ax.set_title(f'Completeness, epoch {epoch}')
+        else:
+            draw_multiplicity(ax, t, legend_outside=False)
+            ax.set_title(f'Multiplicity, epoch {epoch}')
+    fig.tight_layout()
+    return fig

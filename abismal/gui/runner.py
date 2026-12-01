@@ -260,60 +260,9 @@ def _final_cchalf(args, default=0.3):
 
 
 def _draw_cchalf(ax, tables, threshold=0.3):
-    """
-    CC1/2 against resolution from the online merge's shell tables, {epoch: DataFrame}. The latest epoch in colour,
-    with CCanom1/2 dashed for anomalous data; earlier epochs as faint grey lines, to show it converging. The x axis
-    is 1/d² (as the shells are), labelled in Å. A dotted line marks the threshold the final output is cut at, and a
-    vertical one where it would be cut now.
-    """
-    import numpy as np
-    from matplotlib.ticker import FuncFormatter
-    from abismal.merging.statistics import cchalf_cutoff
-
-    def q_mid(t):
-        return 0.5 * (1. / t['dmax'] ** 2 + 1. / t['dmin'] ** 2)
-
-    epochs = sorted(tables)
-    latest = epochs[-1]
-    for i, e in enumerate(epochs[:-1]):
-        t = tables[e]
-        ax.plot(q_mid(t), t['cchalf'], color='0.75', lw=0.8, zorder=1,
-                label='CC½, earlier epochs' if i == 0 else None)
-    t = tables[latest]
-    ax.plot(q_mid(t), t['cchalf'], color='C0', lw=2, marker='o', ms=3, label=f'CC½, epoch {latest}', zorder=3)
-    if 'ccanomhalf' in t and np.isfinite(t['ccanomhalf']).any():
-        ax.plot(q_mid(t), t['ccanomhalf'], color='C3', lw=1.5, ls='--', marker='o', ms=3,
-                label=f'CCanom½, epoch {latest}', zorder=3)
-    if threshold:
-        ax.axhline(threshold, color='0.4', ls=':', lw=1, label=f'CC½ = {threshold:g}')
-        d, why = cchalf_cutoff({k: np.asarray(t[k], float) for k in ('dmax', 'dmin', 'cchalf')}, threshold)
-        if d is not None:
-            ax.axvline(1. / d ** 2, color='0.4', ls=':', lw=1)
-            ax.annotate(f'{d:.2f} Å', (1. / d ** 2, 0.), xycoords=('data', 'axes fraction'), xytext=(3, 3),
-                        textcoords='offset points', va='bottom', fontsize='small', color='0.3')
-    # Ticks at round resolutions, at most about eight of them.
-    q = q_mid(t)
-    qlo, qhi = np.nanmin(q), np.nanmax(q)
-    nice = np.array([50, 20, 10, 8, 6, 5, 4, 3.5, 3, 2.5, 2.2, 2, 1.8, 1.7, 1.6, 1.5, 1.4, 1.3, 1.2, 1.1, 1.0,
-                     0.9, 0.8, 0.7])
-    ticks = 1. / nice ** 2
-    ticks = ticks[(ticks >= qlo) & (ticks <= qhi)]
-    kept = []
-    for x in ticks:                       # drop any closer than 6% of the axis to the one before
-        if not kept or x - kept[-1] > 0.06 * (qhi - qlo):
-            kept.append(x)
-    ticks = np.array(kept)
-    if len(ticks) >= 2:
-        ax.set_xticks(ticks)
-    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f'{1. / np.sqrt(x):.3g}' if x > 0 else ''))
-    ax.set_xlabel('Resolution (Å)')
-    ax.set_ylabel('CC')
-    values = [np.asarray(t[k], float) for k in ('cchalf', 'ccanomhalf') if k in t]
-    values = np.concatenate(values)
-    lowest = np.nanmin(values) if np.isfinite(values).any() else 0.
-    ax.set_ylim(min(-0.05, lowest - 0.05), 1.05)
-    ax.grid(which='both', axis='both', ls='-.')
-    ax.legend(fontsize='small', framealpha=0.85, loc='upper left', bbox_to_anchor=(1, 1))
+    """CC½ against resolution; see abismal.merging.shell_plots.draw_cchalf, which `abismal.plot_cchalf` uses too."""
+    from abismal.merging.shell_plots import draw_cchalf
+    return draw_cchalf(ax, tables, threshold)
 
 
 def _draw_peaks(ax, peak_data):
@@ -926,30 +875,19 @@ class AbismalRunner:
 
     def _cchalf_files(self, asu_id=0):
         """{epoch: path} of the online merge's shell tables for one ASU."""
-        files = {}
-        for path in glob.glob(str(Path(self.out_dir) / f"asu_{asu_id}_epoch_*_cchalf.csv")):
-            try:
-                files[int(Path(path).name.split('_epoch_')[1].split('_')[0])] = path
-            except (IndexError, ValueError):
-                continue
-        return files
+        from abismal.merging.shell_plots import shell_table_files
+        return {e: f for e, f in shell_table_files(self.out_dir, asu_id).items() if f.endswith('_cchalf.csv')}
 
     def _update_cchalf(self):
         """Redraw CC1/2 against resolution when an epoch's shell table appears."""
+        from abismal.merging.shell_plots import read_shell_tables
         files = self._cchalf_files()
         if not files:
             return
         signature = tuple(sorted((e, _mtime(f)) for e, f in files.items()))
         if signature == self._cchalf_signature:
             return
-        tables = {}
-        for e, f in files.items():
-            try:
-                t = pd.read_csv(f)
-            except Exception:
-                continue        # still being written; the next poll has it
-            if {'dmax', 'dmin', 'cchalf'} <= set(t.columns) and not t.empty:
-                tables[e] = t
+        tables = {e: t for e, t in read_shell_tables(files).items() if 'cchalf' in t}
         if not tables:
             return
 
