@@ -92,31 +92,45 @@ class MtzSaver(Callback):
     def on_train_end(self, logs=None):
         self.save_final()
 
-    def shell_table(self, asu_id):
-        """Per-shell statistics of one ASU to dmin (see abismal.merging.statistics.shell_table)."""
+    def shell_table(self, asu_id, dmin=None, nbins=None):
+        """
+        Per-shell statistics of one ASU to `dmin` (default the merge's dmin), or with `nbins=1` the overall ones (see
+        abismal.merging.statistics.shell_table).
+        """
         from abismal.merging.statistics import shell_table
         model = self.model
         sp = model.surrogate_posterior
         counts = getattr(model, 'kl_counts', None)
+        dmin = self.dmin if dmin is None else dmin
         om = sp.online_merge
         if om is not None:
-            return om.shells(asu_id, dmin=self.dmin, seen=sp.seen, counts=counts)
-        return shell_table(sp.rac, asu_id, sp.seen, dmin=self.dmin, counts=counts)
+            return om.shells(asu_id, dmin=dmin, seen=sp.seen, counts=counts, nbins=nbins)
+        kw = {} if nbins is None else dict(nbins=nbins)
+        return shell_table(sp.rac, asu_id, sp.seen, dmin=dmin, counts=counts, **kw)
+
+    def overall_table(self, asu_id, dmin=None):
+        """The overall statistics of one ASU to `dmin`, as a dict of scalars."""
+        return {k: v[0].item() for k, v in self.shell_table(asu_id, dmin=dmin, nbins=1).items()}
 
     def num_asus(self):
         return len(self.model.surrogate_posterior.rac.reciprocal_asus)
 
-    def save_shells(self, tag, epoch=None):
-        """Write asu_<id>_<tag>_cchalf.csv (or _completeness.csv without the online merge) and log a summary."""
-        from abismal.merging.statistics import summary
+    def save_shells(self, tag, epoch=None, dmin=None):
+        """
+        Write asu_<id>_<tag>_cchalf.csv (or _completeness.csv without the online merge): the shells, then a row of
+        overall statistics; and log a summary. `dmin` is an optional per-ASU dict of cuts (default the merge's dmin).
+        """
+        from abismal.merging.statistics import summary, to_frame
         om = self.model.surrogate_posterior.online_merge
         suffix = 'cchalf' if om is not None else 'completeness'
         for asu_id in range(self.num_asus()):
-            table = self.shell_table(asu_id)
-            pd.DataFrame(table).to_csv(f"{self.output_directory}/asu_{asu_id}_{tag}_{suffix}.csv",
-                                       index=False, float_format='%.5g')
-            where = f"Epoch {epoch + 1}, " if epoch is not None else ""
-            logger.info(where + summary(table, asu_id, self.final_cchalf))
+            d = None if dmin is None else dmin.get(asu_id)
+            table = self.shell_table(asu_id, dmin=d)
+            overall = self.overall_table(asu_id, dmin=d)
+            to_frame(table, overall).to_csv(f"{self.output_directory}/asu_{asu_id}_{tag}_{suffix}.csv",
+                                            index=False, float_format='%.5g')
+            where = f"Epoch {epoch + 1}, " if epoch is not None else ("Final, " if tag == "final" else "")
+            logger.info(where + summary(table, asu_id, self.final_cchalf if d is None else None, overall))
 
     def final_dmin(self, asu_id):
         """
@@ -149,6 +163,7 @@ class MtzSaver(Callback):
             status(f"Final merge, ASU {asu_id}: {why}")
             logger.info(f"Final merge, ASU {asu_id}: {why}")
         self.save_mtz(None, tag="final", dmin=dmins)
+        self.save_shells("final", dmin=dmins)
 
     def save_mtz(self, epoch, seen=True, tag=None, dmin=None):
         """Write asu_<id>_<tag>.mtz, tag epoch_<epoch+1> by default; `dmin` an optional per-ASU dict of cuts."""

@@ -76,6 +76,8 @@ def test_each_epoch_writes_completeness_and_logs_it(tmp_path, caplog):
         assert k in t.columns
     assert 0 < t['completeness'].max() <= 1
     assert 'Epoch 1, ASU 0' in caplog.text and 'completeness' in caplog.text
+    assert t['shell'].iloc[-1] == 'overall'
+    assert 'CC1/2' in caplog.text.split('outer shell')[0]          # the overall CC1/2, before the outer shell
 
 
 def test_without_the_online_merge_completeness_is_still_written(tmp_path):
@@ -95,6 +97,12 @@ def test_the_final_output_is_cut_where_cchalf_falls(tmp_path, monkeypatch):
     epoch = rs.read_mtz(str(tmp_path / 'asu_0_epoch_1.mtz'))
     assert final.compute_dHKL()['dHKL'].min() >= 5.
     assert epoch.compute_dHKL()['dHKL'].min() < 5.
+    # The final output's statistics, shells and overall, to the cut.
+    from abismal.merging.statistics import split_overall
+    import pandas as pd
+    shells, o = split_overall(pd.read_csv(tmp_path / 'asu_0_final_cchalf.csv'))
+    assert shells['dmin'].min() >= 5. - 1e-3 and o is not None
+    assert o['n_possible'] == shells['n_possible'].sum()
 
 
 def test_final_dmin_reads_the_cchalf_table(tmp_path, monkeypatch):

@@ -10,6 +10,9 @@ resolution the final output is cut at with the same --final-cchalf. The same plo
     abismal.plot_cchalf merge/ -o cchalf.png        # save it instead
     abismal.plot_cchalf merge/ --epoch 10 --no-statistics
     abismal.plot_cchalf merge/asu_0_epoch_30_cchalf.csv
+    abismal.plot_cchalf merge/asu_0_final_cchalf.csv  # the final output's shells, to the CC½ cut
+
+Overall statistics (in tables from abismal versions that write them) are given in the legend labels.
 """
 import os
 import re
@@ -47,6 +50,10 @@ def load(path, asu_id=0):
     tables = read_shell_tables(files)
     if not tables:
         raise SystemExit(f"Could not read any shell table from {path}")
+    if not os.path.isdir(path) and not m:
+        # Not an epoch's table: asu_<id>_final_cchalf.csv, or one renamed. Call it by its tag, not 'epoch 0'.
+        tag = re.match(r'asu_\d+_(.+)_(?:cchalf|completeness)\.csv$', os.path.basename(path))
+        tables[0].attrs['label'] = tag.group(1) if tag else os.path.splitext(os.path.basename(path))[0]
     return tables
 
 
@@ -71,11 +78,16 @@ def main(argv=None):
         d, why = cchalf_cutoff({k: np.asarray(t[k], float) for k in ('dmax', 'dmin', 'cchalf')}, args.threshold)
         where = {'cut': f"{d:.2f} A" if d is not None else "", 'edge': "the edge of the data",
                  'lowest': "nowhere (below it in the lowest shell)", 'unmeasured': "unmeasured"}[why]
-        print(f"Epoch {epoch}: CC1/2 >= {args.threshold:g} to {where}")
+        from abismal.merging.shell_plots import table_name
+        name = table_name(t, epoch)
+        print(f"{name[0].upper() + name[1:]}: CC1/2 >= {args.threshold:g} to {where}")
     if args.print_table:
         import pandas as pd
         with pd.option_context('display.width', 200, 'display.max_columns', 30):
             print(t.to_string(index=False, float_format=lambda x: f"{x:.4g}"))
+        o = t.attrs.get('overall')
+        if o:
+            print("overall: " + ", ".join(f"{k} {v:.4g}" for k, v in o.items() if isinstance(v, (int, float))))
     if args.output is not None:
         fig.savefig(args.output, dpi=args.dpi, bbox_inches='tight')
         print(f"Wrote {args.output}")

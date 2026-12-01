@@ -3,6 +3,10 @@ Per-shell statistics of the merged data: completeness, anomalous completeness an
 the model has seen, and CC½ and CCanom½ from the online merge's half-data means when there is one. Also the resolution
 at which CC½ falls to a threshold, for truncating the final output.
 
+Overall statistics are the same calculation with every reflection in one shell (`overall_table`), so overall CC½ is
+the correlation over all reflections, not an average of the shells'. Written out (`to_frame`), a table gets a 'shell'
+column and the overall values as a last row labelled 'overall'; `split_overall` takes it back off.
+
 Shells hold equal numbers of the reflections possible to dmin (equal-count in q = 1/d²), so completeness is the
 fraction of each shell observed. Completeness counts Friedel pairs as one reflection, observed if either mate was;
 anomalous completeness is the fraction of acentric pairs with both mates observed.
@@ -108,8 +112,38 @@ def shell_table(rac, asu_id, seen, nbins=20, dmin=None, counts=None, halves=None
     return t
 
 
+def overall_table(rac, asu_id, seen, dmin=None, counts=None, halves=None):
+    """`shell_table` with one shell holding every reflection to dmin: the overall statistics, as a dict of scalars."""
+    t = shell_table(rac, asu_id, seen, nbins=1, dmin=dmin, counts=counts, halves=halves)
+    return {k: v[0].item() for k, v in t.items()}
+
+
+def to_frame(table, overall=None):
+    """A DataFrame of a shell table, with a 'shell' column (1, 2, ...) and `overall` as a last row 'overall'."""
+    import pandas as pd
+    df = pd.DataFrame(table)
+    df.insert(0, 'shell', [str(i + 1) for i in range(len(df))])
+    if overall is not None:
+        df = pd.concat([df, pd.DataFrame([{'shell': 'overall', **overall}])], ignore_index=True)
+    return df
+
+
+def split_overall(df):
+    """(the shells, the overall row as a dict or None) of a table read back from `to_frame`'s CSV."""
+    if 'shell' not in df:
+        return df, None
+    is_overall = df['shell'].astype(str) == 'overall'
+    row = df[is_overall].drop(columns='shell')
+    shells = df[~is_overall].drop(columns='shell').reset_index(drop=True)
+    shells = shells.apply(lambda c: c.astype(float) if c.dtype == object else c)
+    return shells, (row.iloc[0].to_dict() if len(row) else None)
+
+
 def overall(table):
-    """Completeness, anomalous completeness and multiplicity over all shells (NaN where not in the table)."""
+    """
+    Completeness, anomalous completeness and multiplicity from the shells (NaN where not in the table). Use
+    `overall_table` where the reflections are at hand: it also gives overall CC½.
+    """
     n_obs = table['n_obs'].sum()
     out = dict(completeness=n_obs / max(table['n_possible'].sum(), 1),
                anom_completeness=np.nan, multiplicity=np.nan)
@@ -146,16 +180,21 @@ def cchalf_cutoff(table, threshold):
     return None, 'edge'
 
 
-def summary(table, asu_id, cutoff_threshold=None):
-    """One line for the log: overall and outer-shell completeness, multiplicity and CC½."""
-    o = overall(table)
+def summary(table, asu_id, cutoff_threshold=None, overall_stats=None):
+    """
+    One line for the log: overall and outer-shell completeness, multiplicity and CC½. `overall_stats` (from
+    `overall_table`) gives the overall values; without it they are summed from the shells, with no overall CC½.
+    """
+    o = overall(table) if overall_stats is None else overall_stats
     lo = np.nanmax(table['dmax'])
     hi = np.nanmin(table['dmin'])
     parts = [f"ASU {asu_id}, {lo:.2f}-{hi:.2f} A: completeness {100 * o['completeness']:.1f}%"]
-    if np.isfinite(o['anom_completeness']):
+    if np.isfinite(o.get('anom_completeness', np.nan)):
         parts.append(f"anomalous completeness {100 * o['anom_completeness']:.1f}%")
-    if np.isfinite(o['multiplicity']):
+    if np.isfinite(o.get('multiplicity', np.nan)):
         parts.append(f"multiplicity {o['multiplicity']:.1f}")
+    if np.isfinite(o.get('cchalf', np.nan)):
+        parts.append(f"CC1/2 {o['cchalf']:.3f}")
     last = int(np.flatnonzero(np.isfinite(table['dmin']))[-1])
     outer = f"outer shell {table['dmax'][last]:.2f}-{table['dmin'][last]:.2f} A: completeness {100 * table['completeness'][last]:.1f}%"
     if 'cchalf' in table and np.isfinite(table['cchalf'][last]):

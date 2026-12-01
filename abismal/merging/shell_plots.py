@@ -2,6 +2,9 @@
 Plots of the per-shell tables abismal writes every epoch (asu_<id>_epoch_<n>_cchalf.csv, or _completeness.csv
 without the online merge): CC½ and CCanom½, completeness and multiplicity against resolution. Shared by the GUI and
 `abismal.plot_cchalf`. Everything draws onto axes it is handed, so callers choose pyplot or a bare Figure.
+
+A table's overall statistics (its CSV's last row, 'overall', in tables written since they were added) are kept in
+`t.attrs['overall']` and shown in the legend labels.
 """
 import glob
 import os
@@ -27,17 +30,42 @@ def shell_table_files(out_dir, asu_id=0):
 
 
 def read_shell_tables(files):
-    """{epoch: DataFrame} from {epoch: path}, skipping any that cannot be read yet (still being written)."""
+    """
+    {epoch: DataFrame} of the shells from {epoch: path}, skipping any that cannot be read yet (still being written).
+    The overall row, if the table has one, goes to `t.attrs['overall']` (a dict).
+    """
     import pandas as pd
+    from abismal.merging.statistics import split_overall
     tables = {}
     for epoch, path in files.items():
         try:
-            t = pd.read_csv(path)
+            t, overall = split_overall(pd.read_csv(path))
         except Exception:
             continue
         if {'dmax', 'dmin'} <= set(t.columns) and not t.empty:
+            t.attrs['overall'] = overall
             tables[epoch] = t
     return tables
+
+
+def overall_stat(t, key):
+    """One overall statistic of a table read by `read_shell_tables`, or None if it has none."""
+    o = getattr(t, 'attrs', {}).get('overall') or {}
+    v = o.get(key)
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if np.isfinite(v) else None
+
+
+def table_name(t, epoch):
+    """What to call a table in labels: `t.attrs['label']` if set (e.g. 'final'), else 'epoch N'."""
+    return getattr(t, 'attrs', {}).get('label') or f'epoch {epoch}'
+
+
+def _with_overall(label, value, fmt):
+    return label if value is None else f"{label} (overall {fmt.format(value)})"
 
 
 def q_mid(t):
@@ -97,10 +125,11 @@ def draw_cchalf(ax, tables, threshold=0.3, epoch=None, legend_outside=True):
                 label='CC½, earlier epochs' if i == 0 else None)
     t = tables[latest]
     q = q_mid(t)
-    ax.plot(q, t['cchalf'], color='C0', lw=2, marker='o', ms=3, label=f'CC½, epoch {latest}', zorder=3)
+    ax.plot(q, t['cchalf'], color='C0', lw=2, marker='o', ms=3, zorder=3,
+            label=_with_overall(f'CC½, {table_name(t, latest)}', overall_stat(t, 'cchalf'), '{:.3f}'))
     if 'ccanomhalf' in t and np.isfinite(np.asarray(t['ccanomhalf'], float)).any():
-        ax.plot(q, t['ccanomhalf'], color='C3', lw=1.5, ls='--', marker='o', ms=3,
-                label=f'CCanom½, epoch {latest}', zorder=3)
+        ax.plot(q, t['ccanomhalf'], color='C3', lw=1.5, ls='--', marker='o', ms=3, zorder=3,
+                label=_with_overall(f'CCanom½, {table_name(t, latest)}', overall_stat(t, 'ccanomhalf'), '{:.3f}'))
     if threshold:
         ax.axhline(threshold, color='0.4', ls=':', lw=1, label=f'CC½ = {threshold:g}')
         d, _ = cchalf_cutoff({k: np.asarray(t[k], float) for k in ('dmax', 'dmin', 'cchalf')}, threshold)
@@ -120,11 +149,13 @@ def draw_cchalf(ax, tables, threshold=0.3, epoch=None, legend_outside=True):
 def draw_completeness(ax, table, legend_outside=True):
     """Completeness (and anomalous completeness, for anomalous data) against resolution, in percent."""
     q = q_mid(table)
+    pct = lambda v: None if v is None else 100 * v
     ax.plot(q, 100 * np.asarray(table['completeness'], float), color='C0', lw=2, marker='o', ms=3,
-            label='Completeness')
+            label=_with_overall('Completeness', pct(overall_stat(table, 'completeness')), '{:.1f}%'))
     if 'anom_completeness' in table:
         ax.plot(q, 100 * np.asarray(table['anom_completeness'], float), color='C3', lw=1.5, ls='--', marker='o',
-                ms=3, label='Anomalous completeness')
+                ms=3, label=_with_overall('Anomalous completeness', pct(overall_stat(table, 'anom_completeness')),
+                                          '{:.1f}%'))
     resolution_axis(ax, table)
     ax.set_ylabel('Completeness (%)')
     ax.set_ylim(0, 105)
@@ -134,7 +165,8 @@ def draw_completeness(ax, table, legend_outside=True):
 def draw_multiplicity(ax, table, legend_outside=True):
     """Observations per measured reflection against resolution."""
     q = q_mid(table)
-    ax.plot(q, table['multiplicity'], color='C2', lw=2, marker='o', ms=3, label='Multiplicity')
+    ax.plot(q, table['multiplicity'], color='C2', lw=2, marker='o', ms=3,
+            label=_with_overall('Multiplicity', overall_stat(table, 'multiplicity'), '{:.1f}'))
     resolution_axis(ax, table)
     ax.set_ylabel('Multiplicity')
     ax.set_ylim(bottom=0)
@@ -173,9 +205,9 @@ def shells_figure(tables, threshold=0.3, epoch=None, statistics=True, figure=Non
             ax.set_title('CC½')
         elif panel == 'completeness':
             draw_completeness(ax, t, legend_outside=False)
-            ax.set_title(f'Completeness, epoch {epoch}')
+            ax.set_title(f'Completeness, {table_name(t, epoch)}')
         else:
             draw_multiplicity(ax, t, legend_outside=False)
-            ax.set_title(f'Multiplicity, epoch {epoch}')
+            ax.set_title(f'Multiplicity, {table_name(t, epoch)}')
     fig.tight_layout()
     return fig

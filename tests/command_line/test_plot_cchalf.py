@@ -89,3 +89,40 @@ def test_a_missing_epoch_or_directory_is_a_clear_error(tmp_path):
     (tmp_path / "empty").mkdir()
     with pytest.raises(SystemExit, match="No asu_0_epoch"):
         main([str(tmp_path / "empty"), "-o", str(tmp_path / "x.png")])
+
+
+def test_overall_statistics_are_in_the_labels(tmp_path, capsys):
+    from abismal.merging.statistics import to_frame
+    t = _table(np.linspace(.99, .2, 6), anomalous=True)
+    o = dict(dmax=20., dmin=2., completeness=.875, multiplicity=23.4, cchalf=.987, ccanomhalf=.123,
+             anom_completeness=.7)
+    to_frame({k: t[k].to_numpy() for k in t}, o).to_csv(tmp_path / "asu_0_epoch_4_cchalf.csv", index=False)
+    tables = read_shell_tables(shell_table_files(tmp_path))
+    assert len(tables[4]) == 6 and tables[4].attrs['overall']['cchalf'] == .987
+    labels = [l.get_label() for ax in shells_figure(tables).axes for l in ax.get_lines()]
+    for want in ('CC½, epoch 4 (overall 0.987)', 'CCanom½, epoch 4 (overall 0.123)',
+                 'Completeness (overall 87.5%)', 'Anomalous completeness (overall 70.0%)',
+                 'Multiplicity (overall 23.4)'):
+        assert want in labels
+    main([str(tmp_path), "-o", str(tmp_path / "o.png"), "--print"])
+    assert "overall: " in capsys.readouterr().out
+
+
+def test_tables_without_an_overall_row_keep_plain_labels(tmp_path):
+    tables = read_shell_tables(shell_table_files(_run(tmp_path)))
+    labels = [l.get_label() for ax in shells_figure(tables).axes for l in ax.get_lines()]
+    assert 'CC½, epoch 3' in labels and 'Completeness' in labels
+
+
+def test_the_final_table_is_called_final_not_epoch_0(tmp_path, capsys):
+    _table(np.linspace(.99, .5, 6)).to_csv(tmp_path / "asu_0_final_cchalf.csv", index=False)
+    main([str(tmp_path / "asu_0_final_cchalf.csv"), "-o", str(tmp_path / "f.png")])
+    assert capsys.readouterr().out.startswith("Final: CC1/2 >= 0.3")
+    from abismal.command_line.plot_cchalf import load
+    tables = load(str(tmp_path / "asu_0_final_cchalf.csv"))
+    fig = shells_figure(tables)
+    assert [l.get_label() for l in fig.axes[0].get_lines()][0] == 'CC½, final'
+    assert fig.axes[1].get_title() == 'Completeness, final'
+    # The directory still plots the epochs: the final table is not one of them.
+    _run(tmp_path, epochs=(2,))
+    assert sorted(shell_table_files(tmp_path)) == [2]

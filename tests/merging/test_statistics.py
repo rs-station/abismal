@@ -1,7 +1,8 @@
 """Completeness, multiplicity and the CC½ cutoff (abismal.merging.statistics)."""
 import numpy as np
 import torch
-from abismal.merging.statistics import shell_table, overall, cchalf_cutoff, friedel_mates, summary
+from abismal.merging.statistics import (shell_table, overall, overall_table, to_frame, split_overall, cchalf_cutoff,
+                                       friedel_mates, summary)
 from model_helpers import build_small_model
 
 
@@ -86,3 +87,36 @@ def test_summary_mentions_completeness_and_cutoff():
                     halves=np.stack([np.arange(rac.asu_size, dtype=float)] * 2))
     line = summary(t, 0, 0.3)
     assert 'completeness 100.0%' in line and 'anomalous completeness 100.0%' in line and 'CC1/2' in line
+
+
+def test_overall_cchalf_is_the_correlation_over_every_reflection():
+    rac = _rac()
+    rng = np.random.default_rng(0)
+    truth = rng.gamma(1., 1., rac.asu_size)
+    halves = truth + rng.normal(0., 0.5, (2, rac.asu_size))
+    seen = torch.ones(rac.asu_size, dtype=torch.bool)
+    counts = torch.full((rac.asu_size,), 2.)
+    o = overall_table(rac, 0, seen, counts=counts, halves=halves)
+    assert abs(o['cchalf'] - np.corrcoef(halves[0], halves[1])[0, 1]) < 1e-12
+    assert o['completeness'] == 1. and o['n_possible'] == shell_table(rac, 0, seen, nbins=5)['n_possible'].sum()
+    shells = shell_table(rac, 0, seen, nbins=5, counts=counts, halves=halves)
+    assert abs(o['multiplicity'] - overall(shells)['multiplicity']) < 1e-9
+    assert f"CC1/2 {o['cchalf']:.3f}" in summary(shells, 0, overall_stats=o)
+
+
+def test_the_overall_row_round_trips_through_csv(tmp_path):
+    import pandas as pd
+    rac = _rac()
+    seen = torch.ones(rac.asu_size, dtype=torch.bool)
+    halves = np.random.default_rng(1).normal(size=(2, rac.asu_size))
+    t = shell_table(rac, 0, seen, nbins=4, halves=halves)
+    o = overall_table(rac, 0, seen, halves=halves)
+    to_frame(t, o).to_csv(tmp_path / "t.csv", index=False)
+    shells, back = split_overall(pd.read_csv(tmp_path / "t.csv"))
+    assert len(shells) == 4 and shells['cchalf'].dtype == float and 'shell' not in shells
+    np.testing.assert_allclose(shells['cchalf'], t['cchalf'])
+    assert abs(back['cchalf'] - o['cchalf']) < 1e-12
+    # Tables written before the overall row read as before.
+    pd.DataFrame(t).to_csv(tmp_path / "old.csv", index=False)
+    old, none = split_overall(pd.read_csv(tmp_path / "old.csv"))
+    assert none is None and len(old) == 4

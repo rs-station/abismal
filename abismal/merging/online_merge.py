@@ -115,14 +115,14 @@ class OnlineMerge(torch.nn.Module):
         with np.errstate(invalid='ignore', divide='ignore'):
             return np.where(s0 > 0., s1 / s0, np.nan)
 
-    def shells(self, asu_id, dmin=None, seen=None, counts=None):
+    def shells(self, asu_id, dmin=None, seen=None, counts=None, nbins=None):
         """
         Per-shell CC½, CC*, the signal fraction w = CC*², CCanom½, completeness and (given `counts`, observations per
         reflection) multiplicity for one ASU, as a dict of arrays (see `abismal.merging.statistics.shell_table`).
-        `seen` defaults to the reflections in the merge.
+        `seen` defaults to the reflections in the merge; `nbins` to the merge's (1 for the overall statistics).
         """
         from abismal.merging.statistics import shell_table
         if seen is None:
             seen = self.s0.sum(0) > 0
-        return shell_table(self.rac, asu_id, seen, nbins=self.nbins, dmin=dmin, counts=counts,
+        return shell_table(self.rac, asu_id, seen, nbins=self.nbins if nbins is None else nbins, dmin=dmin, counts=counts,
                            halves=self.half_means())
