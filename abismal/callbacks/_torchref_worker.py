@@ -19,7 +19,7 @@ the worker runs peak finding on those against the refined model -- the torchref
 equivalent of what :class:`abismal.callbacks.peak_finder.AnomalousPeakFinder`
 does with phenix.
 
-Requires torchref >= 0.6.x. Up to 0.5.2, loading canonicalized HKLs with
+Pinned to torchref 0.8.1 (see write_model). Requires torchref >= 0.6.x. Up to 0.5.2, loading canonicalized HKLs with
 ``include_friedel=True`` and kept no signed index, so Friedel mates folded onto
 one reflection and no anomalous refinement was possible; this worker used to
 average the mates to work around that. 0.6.x keeps a signed ``hkl_anomalous``
@@ -1029,6 +1029,29 @@ def find_anomalous_peaks(refined_mtz, pdb_file, out_csv,
     return report
 
 
+def write_model(ref, out_dir, macro_cycles, rigid_body, refine_xyz, adp_mode):
+    """
+    Write refined.pdb and refined.cif exactly as the torchref CLI does, header
+    and all, and return the PDB's path. The header (REMARK 3 statistics, which
+    of the starting model's records survive) is torchref's to get right, so any
+    fix belongs upstream, not here. The namespace only describes our protocol
+    for the TARGET and OPTIMIZER lines; it steers nothing.
+
+    ``write_refinement_outputs`` is not public API and its signature changed
+    between 0.6.3 and 0.8.1, which is why the torchref extra is pinned exactly.
+    """
+    from torchref.cli._common import write_refinement_outputs
+
+    steps = (["RIGID BODY"] if rigid_body else []) + (["XYZ"] if refine_xyz else []) + ["ADP"]
+    args = argparse.Namespace(
+        output_format="both", no_header=False, verbose=0,
+        title=None, authors=None, output_remarks=None,
+        xray_mode="ml", n_cycles=macro_cycles, mode=" + ".join(steps),
+        adp_mode=adp_mode, scale_target="ml_noalpha",
+    )
+    return write_refinement_outputs(ref, Path(out_dir), args)["pdb"]
+
+
 def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
         z_score_cutoff=Z_SCORE_CUTOFF, r_free_mtz=None, r_free_value=None,
         wavelength=None, adp_mode="auto", adp_aniso_sigma="auto",
@@ -1156,9 +1179,9 @@ def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
             flush=True,
         )
 
-    refined_pdb = out_dir / "refined.pdb"
+    refined_pdb = write_model(ref, out_dir, macro_cycles, rigid_body=rigid_body,
+                              refine_xyz=refine_xyz, adp_mode=adp_mode)
     refined_mtz = out_dir / "refined.mtz"
-    ref.write_out_pdb(str(refined_pdb))
     # On anomalous data this also writes F-obs(+/-), F-model(+/-) and the
     # ANOM/PANOM difference map coefficients that peak finding runs on.
     ref.write_out_mtz(str(refined_mtz))
@@ -1166,7 +1189,7 @@ def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
     # the map anyone opens afterwards. Peak finding is z-scored, so this does not
     # move which peaks are found.
     rescale_mtz_to_absolute(refined_mtz, ref)
-    print(f"wrote refined.pdb and refined.mtz to {out_dir}", flush=True)
+    print(f"wrote refined.pdb, refined.cif and refined.mtz to {out_dir}", flush=True)
 
     peaks_csv = None
     if anomalous:

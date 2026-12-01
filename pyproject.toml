@@ -47,7 +47,9 @@ dev = [
 # numba and pyarrow, and caps numpy, scipy, pandas and torch below their latest
 # releases -- constraints a plain merging run has no reason to accept.
 torchref = [
-    "torchref>=0.6.0",
+    # Exact: the worker writes its outputs through torchref's CLI writer
+    # (torchref.cli._common.write_refinement_outputs), which is not public API.
+    "torchref==0.8.1",
 ]
 # No `dials` extra, and this is not an oversight.
 #

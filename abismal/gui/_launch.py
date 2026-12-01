@@ -63,7 +63,7 @@ def install_torchref():
         return True
 
     done = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--quiet", "torchref>=0.6.0"],
+        [sys.executable, "-m", "pip", "install", "--quiet", "torchref==0.8.1"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     if done.returncode != 0:
