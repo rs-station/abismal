@@ -11,6 +11,29 @@ def freeze_all_but_posterior(model):
     return model
 
 
+def check_model_file(path):
+    """
+    Exit with a useful message unless `path` is an abismal checkpoint. This command is easily mistaken for
+    abismal.plot_cchalf, which plots the per-epoch shell tables, so point there when given one of those.
+    """
+    import os
+    from abismal.saving import load_args
+    hint = ""
+    if os.path.isdir(path) or path.endswith(".csv"):
+        hint = ("\nTo plot CC1/2 from the shell tables abismal writes every epoch (asu_*_epoch_*_cchalf.csv), use\n"
+                f"    abismal.plot_cchalf {path}")
+    if os.path.isdir(path):
+        raise SystemExit(f"abismal.cchalf takes a model file (an epoch_*.pt checkpoint), not a directory: {path}{hint}")
+    if not os.path.exists(path):
+        raise SystemExit(f"No such file: {path}")
+    try:
+        load_args(path)
+    except ValueError as e:
+        raise SystemExit(
+            f"{e}\nabismal.cchalf takes an epoch_*.pt checkpoint from an abismal output directory and retrains "
+            f"the structure factors on two half datasets.{hint}")
+
+
 def main(args=None):
     from argparse import ArgumentParser
     parser = ArgumentParser(__doc__)
@@ -46,6 +69,7 @@ def main(args=None):
              "that support it natively and float32 elsewhere, whatever the model was trained with.",
     )
     parser = parser.parse_args(args)
+    check_model_file(parser.model_file)
 
     from abismal.device import select_device, configure, resolve_compile, resolve_precision
     from abismal.io.manager import DataManager

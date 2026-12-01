@@ -56,3 +56,31 @@ def test_frozen_components_receive_no_updates(model):
     for k in moved:
         assert k.startswith("surrogate_posterior.") or k.startswith("standardize_"), k
     assert any(k.startswith("surrogate_posterior.") and k.endswith(".raw") for k in moved)
+
+
+@pytest.mark.parametrize("name", ["asu_0_epoch_16_cchalf.csv", "asu_0_final.mtz"])
+def test_a_non_checkpoint_gets_a_clear_message(tmp_path, name):
+    """Not torch's 'pop from empty list' from deep in the unpickler."""
+    from abismal.command_line.cchalf import main
+    path = tmp_path / name
+    path.write_text("shell,dmax,dmin,cchalf\n1,90.5,5.1,0.99\n")
+    with pytest.raises(SystemExit) as e:
+        main([str(path)])
+    msg = str(e.value)
+    assert "is not an abismal model file" in msg
+    assert ("abismal.plot_cchalf" in msg) == name.endswith(".csv")
+
+
+def test_a_directory_points_to_plot_cchalf(tmp_path):
+    from abismal.command_line.cchalf import main
+    with pytest.raises(SystemExit) as e:
+        main([str(tmp_path)])
+    assert "not a directory" in str(e.value) and "abismal.plot_cchalf" in str(e.value)
+
+
+def test_load_args_says_what_is_wrong_with_a_text_file(tmp_path):
+    from abismal.saving import load_args
+    path = tmp_path / "notes.txt"
+    path.write_text("hello")
+    with pytest.raises(ValueError, match="is not an abismal model file"):
+        load_args(path)

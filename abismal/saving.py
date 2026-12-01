@@ -63,7 +63,15 @@ def save_model(model, path, optimizer=None):
 
 
 def _load(path, map_location):
-    payload = torch.load(path, map_location=map_location, weights_only=True)
+    try:
+        payload = torch.load(path, map_location=map_location, weights_only=True)
+    except (FileNotFoundError, IsADirectoryError):
+        raise
+    except Exception as e:
+        # A text file or an MTZ otherwise fails deep in the unpickler with something
+        # like "IndexError: pop from empty list", which says nothing about the cause.
+        raise ValueError(f"{path} is not an abismal model file (torch could not read it: "
+                         f"{type(e).__name__}).") from e
     if not isinstance(payload, dict) or payload.get("format") != FORMAT:
         raise ValueError(f"{path} is not an abismal model file.")
     return payload
