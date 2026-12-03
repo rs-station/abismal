@@ -39,18 +39,6 @@ args_and_kwargs = (
 
     (
         (
-            "--prior-distribution",
-        ),{
-            "help": "The prior to use for structure factors or intensities.  "
-                    "Wilson is the defalt",
-            "default": 'Wilson',
-            "type": str.lower,
-            "choices" : ["wilson", "normal", 'halfnormal'],
-        }
-    ),
-
-    (
-        (
             "--scale-prior-distribution",
         ),{
             "help": "The scale prior to use.  "

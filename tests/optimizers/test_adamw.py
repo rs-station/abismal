@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from abismal.optimizers import Adam, AdamW, AdaBelief
+from abismal.optimizers import Adam, AdamW
 
 
 LR = 0.1
@@ -172,10 +172,9 @@ def test_registered_in_optimizer_dict():
 
     assert optimizer_dict['adamw'] is AdamW
     assert optimizer_dict['adam'] is Adam
-    assert optimizer_dict['adabelief'] is AdaBelief
 
 
-@pytest.mark.parametrize('cls', [Adam, AdamW, AdaBelief])
+@pytest.mark.parametrize('cls', [Adam, AdamW])
 def test_lazy_entries_untouched_for_every_optimizer(cls):
     var = _var([1.0, 2.0])
     opt = _opt(cls, var, lazy=True)

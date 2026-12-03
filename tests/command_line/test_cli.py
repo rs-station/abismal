@@ -153,12 +153,10 @@ def test_stream(stills_stream):
 
 @pytest.mark.parametrize(
     ('kind', 'distribution'), (
-        ('structure_factor', 'normal'),
         ('structure_factor', 'foldednormal'),
         ('structure_factor', 'rice'),
         ('structure_factor', 'nakagami'),
         pytest.param('structure_factor', 'gamma', marks=pytest.mark.xfail(reason='Not implemented')),
-        ('intensity', 'normal'),
         ('intensity', 'foldednormal'),
         pytest.param('intensity', 'rice', marks=pytest.mark.xfail(reason='Not implemented')),
         ('intensity', 'gamma'),

@@ -23,16 +23,6 @@ def row_weights(inputs):
         for w in (getattr(inputs, "context_weight", None), getattr(inputs, "loss_weight", None))
     )
 
-class DeltaDistribution():
-    def __init__(self, loc):
-        self.loc = loc
-
-    def rsample(self, *args, **kwargs):
-        """Return a tensor that broadcasts as a sample"""
-        return self.loc[None,...]
-
-    sample = rsample
-
 def normal_posterior(output, bijector_function):
     loc, scale = output.unbind(-1)
     scale = bijector_function(scale)
@@ -73,11 +63,6 @@ def gamma_posterior(output, bijector_function):
     output = bijector_function(output)
     loc, scale = output.unbind(-1)
     q = td.Gamma(loc, scale)
-    return q
-
-def delta_posterior(output, bijector_function):
-    loc = output.squeeze(-1)
-    q = DeltaDistribution(loc)
     return q
 
 def elog(x):
@@ -131,13 +116,18 @@ def kl_divergence(q, p, z, epsilon=0.):
     The analytic KL divergence where torch has one, otherwise a Monte Carlo
     estimate from the samples `z` drawn from `q`.
 
-    torch registers some pairs with mismatched support -- a normal posterior
-    against an exponential prior, say -- as infinitely divergent. TFP has no
-    such entries and abismal has always estimated those pairs by sampling, so
-    a non-finite analytic value falls through to the estimate as well.
+    torch registers some pairs with mismatched support as infinitely
+    divergent, and some registered pairs raise for particular instances; both
+    fall through to the estimate. (ImageScaler refuses a real-line posterior
+    against a positive prior, where the divergence really is infinite.)
     """
     if _has_analytic_kl(type(q), type(p)):
-        return td.kl_divergence(q, p)
+        try:
+            return td.kl_divergence(q, p)
+        except NotImplementedError:
+            # Registered for the classes but not these instances: two TransformedDistributions with different
+            # transforms (a lognormal posterior against a half-Cauchy prior, say).
+            pass
     q_z = q.log_prob(z)
     p_z = p.log_prob(z + epsilon)
     return q_z - p_z
@@ -154,7 +144,6 @@ class ImageScaler(torch.nn.Module):
         'foldednormal' : folded_normal_posloc_posterior,
         'rice' : rice_posterior,
         'lognormal' : log_normal_posterior,
-        'delta' : delta_posterior,
         'posnormal' : pos_normal_posterior,
     }
     prior_dict = {
@@ -207,7 +196,7 @@ class ImageScaler(torch.nn.Module):
         activation : str (optional)
             The name of an activation function with the default being "relu".
         kl_weight : float (optional)
-            The importance of the prior distribution on scales. This parameter is ignored if the posterior is a delta distribution.
+            The importance of the prior distribution on scales.
         epsilon : float (optional)
             A small constant for numerical stability defaults to 1e-12.
         ff_epsilon : float (optional)
@@ -271,6 +260,7 @@ class ImageScaler(torch.nn.Module):
         if precision not in ("float32", "bfloat16"):
             raise ValueError(f"precision must be 'float32' or 'bfloat16', not {precision!r}")
         self.precision = precision
+        self._check_supports()
 
         input_bias=False
 
@@ -314,8 +304,7 @@ class ImageScaler(torch.nn.Module):
             else:
                 self.scale_network = network()
 
-            self.scale_outputs = 1 if self.posterior_name == 'delta' else 2
-            self.output_dense = linear(mlp_width, self.scale_outputs, output_bias, kernel_initializer)
+            self.output_dense = linear(mlp_width, 2, output_bias, kernel_initializer)
 
 
     def _autocast(self, like):
@@ -327,6 +316,21 @@ class ImageScaler(torch.nn.Module):
 
     def bijector_function(self, x):
         return self.bijector_dict[self.bijector_name](x) + self.epsilon
+
+    def _check_supports(self):
+        """
+        A posterior over the whole real line can't be scored against a prior on the positive scales alone: the prior
+        density of a negative sample is zero, so the KL is infinite (or, where torch's formula ignores the support,
+        meaningless).
+        """
+        q = self.posterior_dict[self.posterior_name](torch.ones(1, 2), lambda x: x)
+        p = self.prior_dict[self.prior_name]()
+        if q.support is td.constraints.real and p.support is not td.constraints.real:
+            raise ValueError(
+                f"The {self.posterior_name} scale posterior puts mass on negative scales, which the "
+                f"{self.prior_name} scale prior does not allow. Use a positive posterior (lognormal, "
+                f"foldednormal, gamma, rice) or a prior over the real line (normal, laplace, cauchy)."
+            )
 
     def distribution_function(self, output):
         return self.posterior_dict[self.posterior_name](output, self.bijector_function)
@@ -422,7 +426,7 @@ class ImageScaler(torch.nn.Module):
 
         z = q.rsample((mc_samples,))
 
-        if not self.posterior_name.lower() == 'delta' and self.kl_weight > 0.:
+        if self.kl_weight > 0.:
             p = self.prior_dict[self.prior_name]()
             kl_div = row_mean(kl_divergence(q, p, z, self.epsilon), loss_weight)
             tracking.add_loss(self.kl_weight * kl_div)

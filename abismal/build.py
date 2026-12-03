@@ -86,25 +86,14 @@ def build_model(args, facts, data=None, precision="float32"):
     rac = ReciprocalASUCollection(*rasu)
 
     standardize_inputs = True
-    if args.prior_distribution == "wilson":
-        if args.posterior_type == "intensity":
-            from abismal.prior.intensity.wilson import WilsonPrior
-        else:
-            from abismal.prior.structure_factor.wilson import WilsonPrior
-        prior = WilsonPrior(rac)
-        # Start the posteriors at the prior's mean and init_scale times its standard deviation.
-        loc_init = prior.flat_distribution().mean
-        scale_init = args.init_scale * prior.flat_distribution().stddev
-    elif args.prior_distribution == "normal":
-        from abismal.prior.normal import NormalPrior
-        prior = NormalPrior(rac)
-        loc_init = torch.ones_like(prior.flat_distribution().mean)
-        scale_init = args.init_scale * loc_init
-    elif args.prior_distribution == "halfnormal":
-        from abismal.prior.normal import HalfNormalPrior
-        prior = HalfNormalPrior(rac)
-        loc_init = torch.ones_like(prior.flat_distribution().mean)
-        scale_init = args.init_scale * loc_init
+    if args.posterior_type == "intensity":
+        from abismal.prior.intensity.wilson import WilsonPrior
+    else:
+        from abismal.prior.structure_factor.wilson import WilsonPrior
+    prior = WilsonPrior(rac)
+    # Start the posteriors at the prior's mean and init_scale times its standard deviation.
+    loc_init = prior.flat_distribution().mean
+    scale_init = args.init_scale * prior.flat_distribution().stddev
 
     posterior_kwargs = {
         "rac": rac,
@@ -130,10 +119,6 @@ def build_model(args, facts, data=None, precision="float32"):
             )
         elif args.posterior_distribution == "nakagami":
             raise ValueError("Nakagami distributed intensity posteriors are not supported.")
-        elif args.posterior_distribution == "normal":
-            from abismal.surrogate_posterior.intensity.normal import (
-                NormalPosterior as Posterior,
-            )
     elif args.posterior_type == "structure_factor":
         if args.posterior_distribution == "foldednormal":
             from abismal.surrogate_posterior.structure_factor.folded_normal import (
@@ -151,10 +136,8 @@ def build_model(args, facts, data=None, precision="float32"):
             from abismal.surrogate_posterior.structure_factor.lognormal import (
                 LogNormalPosterior as Posterior,
             )
-        elif args.posterior_distribution == "normal":
-            from abismal.surrogate_posterior.structure_factor.normal import (
-                NormalPosterior as Posterior,
-            )
+        elif args.posterior_distribution == "gamma":
+            raise ValueError("Gamma distributed structure factor posteriors are not supported.")
 
     surrogate_posterior = Posterior(**posterior_kwargs)
     from abismal.surrogate_posterior.trend import ResolutionTrend

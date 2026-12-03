@@ -194,18 +194,3 @@ class AdamW(Adam):
     def _lazy_weight_decay(self, group):
         return self.weight_decay is not None and self.weight_decay > 0
 
-
-class AdaBelief(AbismalOptimizer):
-    def update(self, p, g, m, v, alpha, lazy, lr, group):
-        """Update step given gradient and the associated model variable."""
-        b1, b2 = self.beta_1, self.beta_2
-        delta = g - m
-        if lazy:
-            nonzero = g != 0.
-            m.add_(torch.where(nonzero, (1 - b1) * delta, 0.))
-            v.add_(torch.where(nonzero, (b2 - 1.) * v + (1. - b2) * delta * delta, 0.))
-            p.sub_(torch.where(nonzero, (m * alpha) / (torch.sqrt(v) + self.epsilon), 0.))
-        else:
-            m.add_((1 - b1) * delta)
-            v.add_((b2 - 1.) * v + (1. - b2) * delta * delta)
-            p.sub_((m * alpha) / (torch.sqrt(v) + self.epsilon))

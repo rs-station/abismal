@@ -1,7 +1,7 @@
 """Small real models and batches for tests that need them."""
 
 
-def build_small_model(metadata_length=3, dmin=4.0, posterior="foldednormal", prior="wilson", standardize=True, reindexing_ops=None, **kwargs):
+def build_small_model(metadata_length=3, dmin=4.0, posterior="foldednormal", standardize=True, reindexing_ops=None, **kwargs):
     """A small but complete VariationalMergingModel, for tests that need a real one."""
     import gemmi
     from abismal.symmetry import ReciprocalASU, ReciprocalASUCollection
@@ -12,12 +12,8 @@ def build_small_model(metadata_length=3, dmin=4.0, posterior="foldednormal", pri
     cell = gemmi.UnitCell(34., 45., 98., 90., 90., 90.)
     sg = gemmi.SpaceGroup("P 21 21 21")
     rac = ReciprocalASUCollection(ReciprocalASU(cell, sg, dmin, anomalous=True))
-    if prior == "wilson":
-        from abismal.prior.structure_factor.wilson import WilsonPrior
-        prior = WilsonPrior(rac)
-    else:
-        from abismal.prior.normal import NormalPrior
-        prior = NormalPrior(rac)
+    from abismal.prior.structure_factor.wilson import WilsonPrior
+    prior = WilsonPrior(rac)
     loc_init = prior.flat_distribution().mean
     scale_init = 0.1 * loc_init
     if posterior == "foldednormal":
