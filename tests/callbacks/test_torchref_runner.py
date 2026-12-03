@@ -369,12 +369,16 @@ def test_the_worker_really_runs_with_that_many_threads(tmp_path):
     from abismal.callbacks.torchref import TorchRefRunner
     pytest.importorskip("torchref")
     env = TorchRefRunner(str(tmp_path), None, num_cpus=2).worker_env()
-    out = subprocess.run(
-        # torchref first, as the worker imports it: it reconfigures threading on import.
-        [sys.executable, "-c", "import torchref, torch, numba; print(torch.get_num_threads(), numba.config.NUMBA_NUM_THREADS)"],
-        capture_output=True, text=True, env=env, timeout=300,
+    # torchref first, as the worker imports it: it reconfigures threading on import. torchref 0.8 no longer uses
+    # numba, but an environment may still have it, and then its pool is sized too.
+    script = (
+        "import torchref, torch; print(torch.get_num_threads())\n"
+        "try:\n    import numba; print(numba.config.NUMBA_NUM_THREADS)\n"
+        "except ImportError:\n    pass\n"
     )
-    assert out.stdout.split() == ["2", "2"], out.stderr
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, timeout=300)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() and set(out.stdout.split()) == {"2"}, (out.stdout, out.stderr)
 
 
 def test_the_cli_passes_torchref_num_cpus(tmp_path):
