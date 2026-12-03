@@ -119,9 +119,9 @@ def test_cancel_closes_without_touching_the_field(tree):
 # ---------------------------------------------------------------------------
 
 def test_files_mode_joins_with_commas(tree):
-    """--eff-files and --torchref-pdb take a comma-separated list, so the widget
+    """--torchref-pdb takes a comma-separated list, so the widget
     has to produce exactly what the CLI parses."""
-    selector = PathSelector(description="eff_files", mode="files",
+    selector = PathSelector(description="torchref_pdb", mode="files",
                             initial_directory=tree)
     selector._browse_button.click()
 
@@ -134,7 +134,7 @@ def test_files_mode_joins_with_commas(tree):
 def test_files_mode_round_trips_through_the_parser(tree):
     from abismal.command_line.parser.custom_types import list_of_paths
 
-    selector = PathSelector(description="eff_files", mode="files",
+    selector = PathSelector(description="torchref_pdb", mode="files",
                             initial_directory=tree)
     selector._browse_button.click()
     selector._file_list.value = ("free.mtz", "merged.mtz")

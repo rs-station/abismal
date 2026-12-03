@@ -22,12 +22,9 @@ def main(args=None):
         HistorySaver,
         MtzSaver,
         FriedelMtzSaver,
-        PhenixRunner,
         TorchRefRunner,
-        AnomalousPeakFinder,
         WeightSaver,
         StandardizationFreezer,
-        DifferenceMap,
     )
     from abismal.training import Trainer, EarlyStopping
     from abismal.saving import load_weights
@@ -87,35 +84,6 @@ def main(args=None):
         early_stopping = EarlyStopping(monitor=monitor, patience=parser.early_stopping_patience, mode=mode)
         callbacks.append(early_stopping)
 
-    if parser.eff_files is not None:
-        for i, eff_file in enumerate(map(str, parser.eff_files)):
-            pfx = f"eff_{i}"
-            if parser.anomalous:
-                phenix_runner = AnomalousPeakFinder(
-                    out_dir,
-                    eff_file,
-                    epoch_stride=parser.phenix_frequency,
-                    asu_id=0,
-                    output_prefix=pfx,
-                )
-            elif parser.separate:
-                phenix_runner = DifferenceMap(
-                    out_dir,
-                    eff_file,
-                    epoch_stride=parser.phenix_frequency,
-                    asu_id=0,
-                    output_prefix=pfx,
-                )
-            else:
-                phenix_runner = PhenixRunner(
-                    out_dir,
-                    eff_file,
-                    epoch_stride=parser.phenix_frequency,
-                    asu_id=0,
-                    output_prefix=pfx,
-                )
-            callbacks.append(phenix_runner)
-
     if parser.torchref_pdb is not None:
         # The worker imports torchref in a detached subprocess whose stderr is a
         # file nobody reads, so a missing install does not stop anything -- it
@@ -154,6 +122,8 @@ def main(args=None):
                 allow_overlap=parser.torchref_allow_overlap,
                 num_cpus=parser.torchref_num_cpus,
                 refine_xyz=parser.torchref_refine_xyz,
+                # --separate: also phase difference maps between the ASUs with each refinement of ASU 0.
+                num_asus=dm.num_asus if parser.separate else 1,
             )
             callbacks.append(torchref_runner)
 

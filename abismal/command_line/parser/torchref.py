@@ -12,8 +12,10 @@ args_and_kwargs = (
         ), {
             "help": "Path to a starting PDB model. When set, torchref refines "
                     "this model against the merged structure factors every "
-                    "--torchref-frequency epochs (a PyTorch-based alternative "
-                    "to phenix.refine that runs on Colab).",
+                    "--torchref-frequency epochs, and finds anomalous peaks when "
+                    "the data are anomalous. With --separate, each refinement "
+                    "also phases weighted difference maps between the outputs "
+                    "(diffmaps_epoch_N/<on>_minus_<off>.mtz: wDF, Phi).",
             "default": None,
             "type": list_of_paths,
         }
@@ -37,7 +39,7 @@ args_and_kwargs = (
                     "abismal's merged output carries no R-free flags, so "
                     "without this torchref generates a fresh random set every "
                     "epoch and Rfree cannot be compared across epochs or "
-                    "against phenix. Flags are matched on Miller index.",
+                    "with other refinements. Flags are matched on Miller index.",
             "default": None,
             "type": Path,
         }
@@ -48,8 +50,7 @@ args_and_kwargs = (
             "--r-free-value",
         ), {
             "help": "Integer flag value marking a FREE reflection in "
-                    "--r-free-mtz, the equivalent of the phenix GUI's test "
-                    "flag value. Inferred automatically when the flag column "
+                    "--r-free-mtz (the test-set flag value). Inferred automatically when the flag column "
                     "holds only two values; required for multi-bin flag sets "
                     "(e.g. 0-19 with one bin nominated as the test set).",
             "default": None,

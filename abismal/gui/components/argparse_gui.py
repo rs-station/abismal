@@ -99,7 +99,6 @@ class ArgparseGUIBase:
     path_file_types = {
         'reference_mtz': ('.mtz',),
         'r_free_mtz': ('.mtz',),
-        'eff_files': ('.eff',),
         'torchref_pdb': ('.pdb', '.cif'),
         'posterior_init_file': ('.pt',),
         'scale_init_file': ('.pt',),
@@ -279,14 +278,11 @@ class ArgparseGUIBase:
         from abismal.gui.cleanup import find_abismal_outputs
         parsed = self.to_parser()
         out_dir = self._resolved_out_dir(parsed)
-        # "has_phenix" gates the refinement results viewer; either phenix or
-        # torchref refinement produces per-epoch pdb+mtz results to display.
-        has_phenix = (
-            getattr(parsed, "eff_files", None) is not None
-            or getattr(parsed, "torchref_pdb", None) is not None
-        )
+        # "has_refinement" gates the refinement results viewer: torchref
+        # refinement produces per-epoch pdb+mtz results to display.
+        has_refinement = getattr(parsed, "torchref_pdb", None) is not None
 
-        runner = AbismalRunner.attach(out_dir, has_phenix=has_phenix)
+        runner = AbismalRunner.attach(out_dir, has_refinement=has_refinement)
         if runner is not None:
             runner._append_log(
                 f'[Reconnected to running process PID {runner._pid}]\n'
@@ -297,17 +293,17 @@ class ArgparseGUIBase:
 
         existing = find_abismal_outputs(out_dir)
         if existing:
-            self._show_overwrite_confirm(out_dir, existing, parsed, has_phenix)
+            self._show_overwrite_confirm(out_dir, existing, parsed, has_refinement)
             return
 
-        self._launch_runner(parsed, has_phenix)
+        self._launch_runner(parsed, has_refinement)
 
-    def _launch_runner(self, parsed, has_phenix):
+    def _launch_runner(self, parsed, has_refinement):
         from abismal.gui.runner import AbismalRunner
         out_dir = self._resolved_out_dir(parsed)
         args = self.to_args()
         runner = AbismalRunner(
-            args, out_dir, has_phenix=has_phenix,
+            args, out_dir, has_refinement=has_refinement,
             total_epochs=parsed.epochs,
             cwd=default_directory(),
         )
@@ -318,7 +314,7 @@ class ArgparseGUIBase:
         """Show `runner`'s widget in place of whatever ran before it.
 
         Swapping the widget out is not enough to stop the runner behind it: it keeps a
-        self-rescheduling poll timer, a phenix watcher thread, and on Colab a browser
+        self-rescheduling poll timer, a refinement watcher thread, and on Colab a browser
         interval that goes on syncing its widgets. So every Run click used to leave
         another runner polling out_dir forever -- reading a history.csv and a set of
         per-epoch result directories that the next run is about to delete and rewrite.
@@ -337,7 +333,7 @@ class ArgparseGUIBase:
         if runner is not None:
             runner.shutdown()
 
-    def _show_overwrite_confirm(self, out_dir, existing, parsed, has_phenix):
+    def _show_overwrite_confirm(self, out_dir, existing, parsed, has_refinement):
         from abismal.gui.cleanup import cleanup_abismal_outputs
 
         warning = widgets.HTML(
@@ -384,7 +380,7 @@ class ArgparseGUIBase:
             # the viewer stuck on "Loading..." with nothing left to retry.
             self._stop_runner()
             cleanup_abismal_outputs(out_dir)
-            self._launch_runner(parsed, has_phenix)
+            self._launch_runner(parsed, has_refinement)
 
         def _on_cancel(_):
             self.widget.children = normal_children

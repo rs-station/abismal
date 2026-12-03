@@ -106,7 +106,7 @@ def test_an_existing_run_warns_about_the_overwrite(tmp_path):
     target.mkdir()
     (target / "history.csv").write_text("Epoch\n1\n")
     (target / "abismal.log").write_text("")
-    (target / "eff_0_asu_0_epoch_1").mkdir()
+    (target / "torchref_0_asu_0_epoch_1").mkdir()
 
     selector = save_selector(tmp_path, "run_003")
 

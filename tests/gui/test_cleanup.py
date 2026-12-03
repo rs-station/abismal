@@ -22,7 +22,7 @@ def populated(tmp_path):
     for name in ("abismal.log", "console.log", "abismal.pid",
                  "history.csv", "epoch_0.pt", "epoch_10.pt", "asu_0_epoch_1.mtz"):
         (tmp_path / name).write_text("x")
-    for name in ("eff_0_asu_0_epoch_1", "diffmaps_0"):
+    for name in ("torchref_0_asu_0_epoch_1", "diffmaps_epoch_1"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "inner.txt").write_text("x")
 
@@ -40,8 +40,8 @@ def test_finds_every_known_output(populated):
     assert "history.csv" in found
     assert "epoch_0.pt" in found and "epoch_10.pt" in found
     assert "asu_0_epoch_1.mtz" in found
-    assert "eff_0_asu_0_epoch_1" in found
-    assert "diffmaps_0" in found
+    assert "torchref_0_asu_0_epoch_1" in found
+    assert "diffmaps_epoch_1" in found
 
 
 def test_leaves_unrelated_files_alone(populated):
@@ -79,7 +79,7 @@ def test_cleanup_of_a_clean_directory_is_a_noop(tmp_path):
 
 
 def test_finds_torchref_result_directories(tmp_path):
-    """_find_latest_phenix_results globs eff_* and torchref_* alike, so a torchref
+    """_find_latest_refinement globs torchref_*, so a torchref
     directory cleanup leaves behind is one the next run's viewer shows as its own.
     """
     (tmp_path / "torchref_0_asu_0_epoch_1").mkdir()
@@ -103,7 +103,7 @@ def test_finds_the_final_outputs(tmp_path):
 def test_a_users_own_torchref_directory_is_not_swept_up(tmp_path):
     """--torchref-pdb points at the user's own models, so a directory named after them
     beside out_dir is an ordinary thing to have. Hence the torchref pattern is the full
-    `_asu_*_epoch_*` shape rather than the bare prefix `eff_*` gets.
+    `_asu_*_epoch_*` shape rather than a bare prefix.
     """
     (tmp_path / "torchref_models").mkdir()
     (tmp_path / "torchref_models" / "start.pdb").write_text("keep me")

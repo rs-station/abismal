@@ -54,7 +54,7 @@ def list_of_ops(string):
 # Plain `pathlib.Path` covers the single-file case and needs nothing defined here.
 
 def list_of_paths(string):
-    """A comma-separated list of paths, as --eff-files and --torchref-pdb accept."""
+    """A comma-separated list of paths, as --torchref-pdb accepts."""
     return [Path(p) for p in string.split(',')]
 
 

@@ -60,7 +60,7 @@ def build_page(out_dir):
     """Write the harness page, taking the javascript from the runner itself."""
     from abismal.gui.runner import AbismalRunner
 
-    runner = AbismalRunner(args=None, out_dir=str(out_dir), has_phenix=False)
+    runner = AbismalRunner(args=None, out_dir=str(out_dir), has_refinement=False)
     scripts = H.extract_scripts(runner._log_js_widget)
     if not scripts:
         raise SystemExit("the runner emitted no autoscroll javascript")

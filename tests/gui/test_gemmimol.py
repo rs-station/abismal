@@ -16,40 +16,12 @@ def torchref_files(tmp_path_factory):
     return H.make_results_template(tmp_path_factory.mktemp("torchref"))
 
 
-@pytest.fixture
-def phenix_mtz(tmp_path):
-    """The same reflections under phenix's column names."""
-    import numpy as np
-    import reciprocalspaceship as rs
-
-    hkl = [(h, k, l) for h in range(1, 4) for k in range(1, 4) for l in range(1, 4)]
-    rng = np.random.default_rng(0)
-    n = len(hkl)
-    ds = rs.DataSet(
-        {
-            "H": np.array([i[0] for i in hkl], "int32"),
-            "K": np.array([i[1] for i in hkl], "int32"),
-            "L": np.array([i[2] for i in hkl], "int32"),
-            "2FOFCWT": rng.uniform(10, 100, n).astype("float32"),
-            "PH2FOFCWT": rng.uniform(-180, 180, n).astype("float32"),
-            "ANOM": rng.uniform(0, 5, n).astype("float32"),
-            "PANOM": rng.uniform(-180, 180, n).astype("float32"),
-        },
-        cell=[30.0, 30.0, 30.0, 90.0, 90.0, 90.0],
-        spacegroup="P 1",
-    ).infer_mtz_dtypes()
-    ds.set_index(["H", "K", "L"], inplace=True)
-    path = tmp_path / "refine_001.mtz"
-    ds.write_mtz(str(path))
-    return path
-
-
 # ---------------------------------------------------------------------------
 # map_keys
 # ---------------------------------------------------------------------------
 
 def test_torchref_columns_give_a_2fofc_map(torchref_files):
-    """Regression: only phenix's names were listed, so torchref runs got no 2Fo-Fc map.
+    """Regression: torchref's 2Fo-Fc columns were once missing from the list, so its runs got no 2Fo-Fc map.
 
     The failure was silent -- a missing column is filtered out, so the viewer simply
     showed the anomalous difference map alone with nothing reported anywhere.
@@ -61,16 +33,9 @@ def test_torchref_columns_give_a_2fofc_map(torchref_files):
     assert viewer.map_keys == ["FWT", "PHWT", "ANOM", "PANOM"]
 
 
-def test_phenix_columns_still_work(torchref_files, phenix_mtz):
-    viewer = GemmiMolViewer(
-        pdb_file=str(torchref_files / "refined.pdb"), mtz_file=str(phenix_mtz)
-    )
-    assert viewer.map_keys == ["2FOFCWT", "PH2FOFCWT", "ANOM", "PANOM"]
-
-
-def test_keys_come_in_pairs(torchref_files, phenix_mtz):
+def test_keys_come_in_pairs(torchref_files):
     """gemmimol reads the flat list pairwise, so an odd length mis-assigns phases."""
-    for mtz in (torchref_files / "refined.mtz", phenix_mtz):
+    for mtz in (torchref_files / "refined.mtz",):
         viewer = GemmiMolViewer(
             pdb_file=str(torchref_files / "refined.pdb"), mtz_file=str(mtz)
         )

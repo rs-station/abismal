@@ -32,7 +32,7 @@ def fast_polling(monkeypatch):
     """Collapse the runner's timers.
 
     poll_interval is a class attribute, so this reaches every runner built during a
-    test. It also shrinks _post_training_phenix_watcher, which waits for 12 unchanged
+    test. It also shrinks _post_training_refinement_watcher, which waits for 12 unchanged
     polls -- 120 s at the default, 0.6 s here.
     """
     from abismal.gui.runner import AbismalRunner
@@ -45,7 +45,7 @@ def runner_factory(tmp_path):
     """Build AbismalRunners and guarantee they are put down afterwards.
 
     Never construct AbismalRunner directly in a test. Nothing in it cancels the
-    self-rescheduling poll Timer, and with has_phenix=True _monitoring_active is never
+    self-rescheduling poll Timer, and with has_refinement=True _monitoring_active is never
     cleared, so a runner left alone keeps a timer chain and a watcher thread running
     into the next test. Replay children are started with start_new_session=True and so
     do not die with pytest either.
@@ -59,7 +59,7 @@ def runner_factory(tmp_path):
 
         kwargs.setdefault("args", None)
         kwargs.setdefault("out_dir", str(tmp_path))
-        kwargs.setdefault("has_phenix", False)
+        kwargs.setdefault("has_refinement", False)
         runner = AbismalRunner(**kwargs)
         built.append(runner)
         return runner

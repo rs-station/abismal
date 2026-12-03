@@ -23,8 +23,7 @@ EXAMPLE_URL = (
 )
 EXAMPLE_PATH = "/content/hewl_unmerged.mtz"
 
-# Its reference data -- the refined model torchref needs, the r-free flags, the
-# phenix .eff files. Listed through the API so it tracks the benchmark repo.
+# Its reference data -- the refined model torchref needs and the r-free flags. Listed through the API so it tracks the benchmark repo.
 REFERENCE_API = (
     "https://api.github.com/repos/rs-station/abismal-benchmarks/contents/"
     "data/hewl/reference_data?ref=main"
@@ -136,8 +135,7 @@ def example_data_summary():
         f"example data     : {EXAMPLE_PATH}  (anomalous, try dmin 1.7)",
         f"--torchref-pdb   : {REFERENCE_DIR}/RTSAD_HEWL_refine_25.pdb",
         f"--r-free-mtz     : {REFERENCE_DIR}/r-free-flags.mtz",
-        f"--eff-files      : {REFERENCE_DIR}/refine.eff",
-        "--torchref-wavelength 1.892   (the benchmark .eff carries no wavelength)",
+        "--torchref-wavelength 1.892",
     ])
 
 

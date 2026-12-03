@@ -42,7 +42,7 @@ def build_form(parser=None, cls=None):
     ``to_widget()`` must run before ``to_args()`` -- it is what populates
     ``_all_args`` -- and it is not idempotent, so it is called exactly once here.
 
-    ``cls`` defaults to ``ArgparseGUI``, which maps `inputs`, `eff_files` and
+    ``cls`` defaults to ``ArgparseGUI``, which maps `inputs` and
     `torchref_pdb` to filesystem-browsing selectors. Pass ``ArgparseGUIBase`` to get
     the plain dispatch instead, which is what a small synthetic parser wants: its
     `inputs` is an ordinary positional, not a reflection-file picker.
@@ -130,8 +130,8 @@ def make_results_template(directory):
     ds.set_index(["H", "K", "L"], inplace=True)
     ds.write_mtz(str(directory / "refined.mtz"))
 
-    # peaks.csv in rsbooster's peak_report schema, which is what both the phenix
-    # and torchref paths write and what the runner's peak plot reads. Only the
+    # peaks.csv in rsbooster's peak_report schema, which is what the torchref
+    # worker writes and what the runner's peak plot reads. Only the
     # four columns it uses are filled in; the rest are carried for fidelity.
     header = ("chain,seqid,residue,name,dist,peak,peakz,score,scorez,"
               "cenx,ceny,cenz,coordx,coordy,coordz")
@@ -175,7 +175,7 @@ def stub_env(out_dir, *, console=None, history=None, results=None, delay=0.0,
     return env
 
 
-def start_replay(out_dir, *, has_phenix=True, total_epochs=12, poll_interval=0.05,
+def start_replay(out_dir, *, has_refinement=True, total_epochs=12, poll_interval=0.05,
                  args=(), cwd=None, **stub_kwargs):
     """Start a replay through the real ``AbismalRunner.start()``.
 
@@ -194,7 +194,7 @@ def start_replay(out_dir, *, has_phenix=True, total_epochs=12, poll_interval=0.0
     AbismalRunner.poll_interval = poll_interval
     runner = AbismalRunner(
         args=list(args), out_dir=str(out_dir),
-        has_phenix=has_phenix, total_epochs=total_epochs, cwd=cwd,
+        has_refinement=has_refinement, total_epochs=total_epochs, cwd=cwd,
     )
     runner.start()
     return runner
@@ -212,7 +212,7 @@ def quiesce(runner, timeout=5.0):
     """Stop a runner and its threads. Safe to call more than once.
 
     Nothing in AbismalRunner cancels the self-rescheduling poll Timer, and with
-    has_phenix=True ``_monitoring_active`` is never cleared, so a runner left alone
+    has_refinement=True ``_monitoring_active`` is never cleared, so a runner left alone
     keeps a timer chain and a watcher thread alive. Tests and the CLI both need a way
     to put one down.
     """

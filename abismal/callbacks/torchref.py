@@ -10,8 +10,8 @@ from warnings import warn
 class TorchRefRunner(Callback):
     """Run torchref refinement periodically on the merged output.
 
-    A PyTorch-based alternative to :class:`PhenixRunner`. Because torchref runs
-    on CPU/GPU through PyTorch (no external Phenix install), it works on Colab.
+    torchref runs on CPU/GPU through PyTorch, with no external refinement
+    program to install, so it works on Colab.
 
     Each invocation launches ``_torchref_worker.py`` as a detached subprocess.
     The worker is started *by file path* and does not import the abismal
@@ -22,8 +22,12 @@ class TorchRefRunner(Callback):
     When the merged data are anomalous the worker also builds an anomalous
     difference map and runs peak finding on it, writing ``peaks.csv`` alongside
     the refined model. That happens automatically -- anomalous data is detected
-    from the MTZ columns, so there is no separate flag to enable it. This is the
-    torchref counterpart to :class:`AnomalousPeakFinder`.
+    from the MTZ columns, so there is no separate flag to enable it.
+
+    With ``num_asus`` > 1 (a ``--separate`` run), each finished refinement of
+    ASU ``asu_id`` also phases weighted difference maps between the ASUs of the
+    same epoch (see :mod:`abismal.callbacks.difference_map`), written to
+    ``diffmaps_<tag>/<on>_minus_<off>.mtz``. ``all_pairs`` makes both orders.
     """
 
     def __init__(self, output_directory: str, pdb_file: str,
@@ -35,6 +39,7 @@ class TorchRefRunner(Callback):
                  adp_aniso_sigma: str = 'auto', rigid_body: bool = True,
                  rigid_body_iter: int = 30, allow_overlap: bool = False,
                  num_cpus: int = 2, refine_xyz: bool = False,
+                 num_asus: int = 1, all_pairs: bool = False,
                  *args, **kwargs):
         self.output_prefix = output_prefix
         self.asu_id = asu_id
@@ -52,6 +57,8 @@ class TorchRefRunner(Callback):
         self.rigid_body_iter = rigid_body_iter
         self.allow_overlap = allow_overlap
         self.refine_xyz = refine_xyz
+        self.num_asus = int(num_asus)
+        self.all_pairs = all_pairs
         if num_cpus < 1:
             raise ValueError(f"num_cpus must be at least 1, not {num_cpus}")
         self.num_cpus = num_cpus
@@ -95,7 +102,23 @@ class TorchRefRunner(Callback):
                     f"{process.returncode}; see {join(result_dir, 'stderr.txt')}",
                     RuntimeWarning,
                 )
+            elif self.num_asus > 1:
+                self.write_difference_maps(result_dir)
         self.processes = still_running
+
+    def write_difference_maps(self, result_dir):
+        """Phase the difference maps between this epoch's ASUs with the refinement in `result_dir`."""
+        import logging
+        from abismal.callbacks.difference_map import difference_maps
+        tag = basename(result_dir).split(f"_asu_{self.asu_id}_", 1)[-1]
+        try:
+            written = difference_maps(self.output_directory, tag, join(result_dir, "refined.mtz"),
+                                      self.num_asus, all_pairs=self.all_pairs)
+        except Exception as e:  # a failed map must not end training
+            warn(f"difference maps for {tag} failed: {e!r}", RuntimeWarning)
+            return
+        # Logged, not a `[refinement]` line: the GUI tracks refinements by those, one per result directory.
+        logging.getLogger(__name__).info(f"wrote {len(written)} difference map(s) to diffmaps_{tag}")
 
     def on_train_end(self, logs=None):
         """Wait out the running workers, then refine the final output.

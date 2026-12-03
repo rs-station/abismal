@@ -6,7 +6,6 @@ import abismal.command_line.parser.io as io
 import abismal.command_line.parser.architecture as architecture
 import abismal.command_line.parser.likelihood as likelihood
 import abismal.command_line.parser.optimizer as optimizer
-import abismal.command_line.parser.phenix as phenix
 import abismal.command_line.parser.priors as priors
 import abismal.command_line.parser.surrogate_posterior as surrogate_posterior
 import abismal.command_line.parser.device as device
@@ -18,7 +17,6 @@ groups = [
     io,
     likelihood,
     optimizer,
-    phenix,
     priors,
     surrogate_posterior,
     device,

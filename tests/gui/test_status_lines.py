@@ -36,7 +36,7 @@ def test_status_lines_reach_the_progress_panel(runner_factory, tmp_path):
 
 
 def test_running_refinements_are_listed_with_their_stage(runner_factory, tmp_path):
-    runner = runner_factory(out_dir=str(tmp_path), has_phenix=True)
+    runner = runner_factory(out_dir=str(tmp_path), has_refinement=True)
     _worker_log(tmp_path / "torchref_0_asu_0_epoch_2", "Cycle  3/5: Rwork=0.2  Rfree=0.2154\n")
     runner._handle_line("[refinement] started torchref_0_asu_0_epoch_1\n")
     runner._handle_line("[refinement] finished torchref_0_asu_0_epoch_1\n")
@@ -50,7 +50,7 @@ def test_running_refinements_are_listed_with_their_stage(runner_factory, tmp_pat
 
 
 def test_a_failed_refinement_points_at_its_log(runner_factory, tmp_path):
-    runner = runner_factory(out_dir=str(tmp_path), has_phenix=True)
+    runner = runner_factory(out_dir=str(tmp_path), has_refinement=True)
     runner._handle_line("[refinement] started torchref_0_asu_0_epoch_4\n")
     runner._handle_line("[refinement] failed torchref_0_asu_0_epoch_4\n")
     shown = runner.refinement_status.value
@@ -60,7 +60,7 @@ def test_a_failed_refinement_points_at_its_log(runner_factory, tmp_path):
 
 def test_a_skip_does_not_hide_a_refinement_that_ran(runner_factory, tmp_path):
     """The final epoch can be skipped and then refined at the end of training."""
-    runner = runner_factory(out_dir=str(tmp_path), has_phenix=True)
+    runner = runner_factory(out_dir=str(tmp_path), has_refinement=True)
     runner._handle_line("[refinement] started torchref_0_asu_0_epoch_5\n")
     runner._handle_line("[refinement] skipped torchref_0_asu_0_epoch_5 (1 still running)\n")
     assert "epoch 5</b>" in runner.refinement_status.value

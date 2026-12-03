@@ -183,7 +183,7 @@ def _runner_state(runner):
             lambda: f"{runner.progress_widget.value}/{runner.progress_widget.max}"
         ),
         "history_outputs": _safe(lambda: len(runner.history_widget.outputs or ())),
-        "has_phenix": _safe(lambda: runner.has_phenix),
+        "has_refinement": _safe(lambda: runner.has_refinement),
         "viewer_initialized": _safe(lambda: runner._viewer_initialized),
         "last_pdb": _safe(lambda: str(runner._last_pdb)),
         "console_log_exists": _safe(lambda: os.path.exists(runner.console_log), False),

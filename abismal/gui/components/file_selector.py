@@ -285,7 +285,7 @@ class PathSelector(widgets.VBox):
     mode:
         ``'file'``      one file; Browse fills the field with its path.
         ``'files'``     several files, comma-joined, matching the CLI's
-                        comma-separated ``--eff-files``/``--torchref-pdb``.
+                        comma-separated ``--torchref-pdb``.
         ``'directory'`` no file list; Browse takes the directory you navigate to.
         ``'save'``      a directory that need not exist yet. Browse picks the
                         parent, a second field holds the name, and a status line

@@ -72,7 +72,7 @@ def test_the_driving_javascript_carries_the_callback_id(runner_factory, fake_col
 def test_polling_pushes_the_widgets_the_frontend_needs(runner_factory, fake_colab):
     """Colab does not sync traits set from a background thread, so the callback has to
     push each one explicitly. A widget missing here silently stops updating."""
-    runner = runner_factory(has_phenix=False)
+    runner = runner_factory(has_refinement=False)
     _, callback = fake_colab[0]
     pushed = _spy_on_send_state(runner)
 
@@ -86,7 +86,7 @@ def test_polling_pushes_the_widgets_the_frontend_needs(runner_factory, fake_cola
 
 
 def test_the_viewer_is_pushed_too_when_there_is_one(runner_factory, fake_colab):
-    runner = runner_factory(has_phenix=True)
+    runner = runner_factory(has_refinement=True)
     _, callback = fake_colab[0]
     pushed = _spy_on_send_state(runner)
 
@@ -127,12 +127,12 @@ def test_monitoring_stops_after_a_refinement_run(runner_factory, fake_colab, tmp
     refinement has to clear it when its watcher gives up, or the poll callback keeps
     returning True and the browser interval runs for the life of the tab.
     """
-    runner = runner_factory(has_phenix=True, out_dir=str(tmp_path))
+    runner = runner_factory(has_refinement=True, out_dir=str(tmp_path))
     _, callback = fake_colab[0]
 
     runner._monitoring_active = True
-    # what _tail does when the process ends, for the has_phenix branch
-    runner._post_training_phenix_watcher(max_unchanged=1)
+    # what _tail does when the process ends, for the has_refinement branch
+    runner._post_training_refinement_watcher(max_unchanged=1)
 
     assert callback() is False
 

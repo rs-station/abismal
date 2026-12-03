@@ -52,10 +52,10 @@ def scenario_runner(args):
         sys.exit(f"--results must be a directory with abismal output; got {results}")
 
     runner = AbismalRunner(
-        args=None, out_dir=str(results), has_phenix=True, total_epochs=args.epochs
+        args=None, out_dir=str(results), has_refinement=True, total_epochs=args.epochs
     )
     runner._update_history()
-    pdb_file, mtz_file = runner._find_latest_phenix_results()
+    pdb_file, mtz_file = runner._find_latest_refinement()
     if pdb_file:
         runner._render_epoch(pdb_file, mtz_file)
 
@@ -92,7 +92,7 @@ def scenario_replay(args):
         results=template,
         delay=args.delay,
         total_epochs=args.epochs,
-        has_phenix=True,
+        has_refinement=True,
     )
     H.wait_for_replay(runner, timeout=args.timeout)
 
@@ -104,7 +104,7 @@ def scenario_replay(args):
         "log lines": len(H.log_text(runner).splitlines()),
         "pid file cleaned up": not Path(runner.pid_file).exists(),
     }
-    pdb_file, mtz_file = runner._find_latest_phenix_results()
+    pdb_file, mtz_file = runner._find_latest_refinement()
     facts["latest epoch dir"] = Path(pdb_file).parent.name if pdb_file else None
 
     peaks = runner._read_peaks()

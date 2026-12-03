@@ -74,7 +74,7 @@ def test_a_complete_run(replay):
     pngs = H.extract_pngs(runner.history_widget)
     assert pngs and pngs[0][1][:4] == b"\x89PNG"
 
-    pdb_file, _ = runner._find_latest_phenix_results()
+    pdb_file, _ = runner._find_latest_refinement()
     assert pdb_file and "epoch_12" in pdb_file
 
 
@@ -301,7 +301,7 @@ def test_the_peak_plot_fills_in_while_the_run_goes(replay):
 
 def test_no_peak_plot_without_refinement(replay):
     """A plain merge writes no per-epoch directories at all."""
-    runner = replay(total_epochs=12, has_phenix=False, results=None)
+    runner = replay(total_epochs=12, has_refinement=False, results=None)
     H.wait_for_replay(runner, timeout=30)
 
     assert runner._read_peaks() is None
@@ -317,7 +317,7 @@ def test_overwriting_leaves_no_results_for_the_next_run_to_show(
     replay, tmp_path, runner_factory
 ):
     """The reported bug, end to end. cleanup_abismal_outputs matched `eff_*` but not
-    `torchref_*`, while _find_latest_phenix_results globs both -- so after `Overwrite
+    `torchref_*`, while _find_latest_refinement globs both -- so after `Overwrite
     and Run` the runner the form built next found the previous job's results and
     rendered them as its own before the new job had written anything at all.
     """
@@ -334,8 +334,8 @@ def test_overwriting_leaves_no_results_for_the_next_run_to_show(
         "the confirmation dialog never warned about these"
     cleanup_abismal_outputs(out_dir)
 
-    fresh = runner_factory(out_dir=out_dir, has_phenix=True)
-    assert fresh._find_latest_phenix_results() == (None, None)
+    fresh = runner_factory(out_dir=out_dir, has_refinement=True)
+    assert fresh._find_latest_refinement() == (None, None)
     fresh._update_viewer()
     assert not fresh.viewer_widget.outputs
 

@@ -1,6 +1,5 @@
 import html
 import json
-import math
 import threading
 import glob
 import os
@@ -186,43 +185,19 @@ def _epoch_of(name):
 
 
 _R_WORKER = re.compile(r'^R(work|free)=([0-9.]+)\s*$', re.M)
-_R_PHENIX = re.compile(r'Final R-work = ([0-9.]+), R-free = ([0-9.]+)')
-
-
 def _refinement_r_factors(result_dir):
-    """(Rwork, Rfree) of one refinement result directory, or None.
+    """(Rwork, Rfree) of one torchref result directory, or None.
 
-    The torchref worker prints them as its last `Rwork=` and `Rfree=` lines.
-    Not its PDB header: torchref before 0.7.0 copied REMARK 3 from the input
-    model, so the header there reports the starting model's R values. phenix
-    logs `Final R-work = ..., R-free = ...`, and writes the same numbers into
-    its model's REMARK 3, read here when the log is gone.
+    The worker prints them as its last `Rwork=` and `Rfree=` lines. Not its PDB
+    header: torchref before 0.7.0 copied REMARK 3 from the input model, so the
+    header there reports the starting model's R values.
     """
-    d = Path(result_dir)
-    if d.name.startswith('torchref'):
-        try:
-            found = dict(_R_WORKER.findall((d / 'stdout.txt').read_text()))
-        except OSError:
-            return None
-        if 'work' in found and 'free' in found:
-            return float(found['work']), float(found['free'])
+    try:
+        found = dict(_R_WORKER.findall((Path(result_dir) / 'stdout.txt').read_text()))
+    except OSError:
         return None
-    for log in sorted(d.glob('*.log')):
-        try:
-            matches = _R_PHENIX.findall(log.read_text())
-        except OSError:
-            continue
-        if matches:
-            return tuple(float(v) for v in matches[-1])
-    for pdb in sorted(d.glob('*.pdb')):
-        try:
-            import gemmi
-            refinement = gemmi.read_pdb(str(pdb)).meta.refinement
-        except Exception:
-            continue
-        # gemmi reports a value missing from the header as NaN, which is truthy.
-        if refinement and all(math.isfinite(v) and v > 0 for v in (refinement[0].r_work, refinement[0].r_free)):
-            return refinement[0].r_work, refinement[0].r_free
+    if 'work' in found and 'free' in found:
+        return float(found['work']), float(found['free'])
     return None
 
 
@@ -293,11 +268,11 @@ class AbismalRunner:
 
     poll_interval = 10.0  # seconds
 
-    def __init__(self, args, out_dir, has_phenix=False, total_epochs=None,
+    def __init__(self, args, out_dir, has_refinement=False, total_epochs=None,
                  cwd=None):
         self.args = args
         self.out_dir = str(out_dir)
-        self.has_phenix = has_phenix
+        self.has_refinement = has_refinement
         # What the child treats as "." -- the base directory the form resolves
         # its paths against, not the kernel's cwd, which is wherever the .ipynb
         # sits. None inherits, which is what a bare AbismalRunner should do.
@@ -374,7 +349,7 @@ class AbismalRunner:
             layout=widgets.Layout(display='none'),
         )
         self._cchalf_signature = None
-        if has_phenix:
+        if has_refinement:
             self._viewer_id = str(uuid.uuid4())
             self._viewer_initialized = False
             self.viewer_widget = widgets.Output()
@@ -429,7 +404,7 @@ class AbismalRunner:
         self._begin_monitoring()
 
     @classmethod
-    def attach(cls, out_dir, has_phenix=False):
+    def attach(cls, out_dir, has_refinement=False):
         """Return a runner attached to a live orphaned process, or None."""
         pid_path = os.path.join(str(out_dir), 'abismal.pid')
         if not os.path.exists(pid_path):
@@ -440,7 +415,7 @@ class AbismalRunner:
             return None
         if not cls._pid_is_abismal(pid):
             return None
-        runner = cls(args=None, out_dir=out_dir, has_phenix=has_phenix)
+        runner = cls(args=None, out_dir=out_dir, has_refinement=has_refinement)
         runner._pid = pid
         return runner
 
@@ -472,7 +447,7 @@ class AbismalRunner:
         Nothing else cancels the poll Timer. `_schedule_poll` re-arms itself on every
         tick and only stops re-arming once `is_running` goes false, so an already-armed
         timer always survives. Clearing `_monitoring_active` is what stops the two
-        things that outlive the child: `_post_training_phenix_watcher`, which otherwise
+        things that outlive the child: `_post_training_refinement_watcher`, which otherwise
         keeps reading out_dir for two minutes after the job ends, and on Colab the
         browser interval that syncs this runner's widgets. Without this, re-clicking Run
         accumulates runners that go on polling a directory the next run is overwriting.
@@ -526,7 +501,7 @@ class AbismalRunner:
                 widgets.VBox([self.peaks_label, self.peaks_widget]),
             ], layout=widgets.Layout(flex_flow='row wrap')),
         ]
-        if self.has_phenix:
+        if self.has_refinement:
             sections += [
                 widgets.HTML("<b>Refinement Results</b>"),
                 self.refinement_status,
@@ -664,7 +639,7 @@ class AbismalRunner:
                     (self.r_factors_label.layout, ['display']),
                     (self.r_factors_widget, ['outputs']),
                 ]
-                if self.has_phenix:
+                if self.has_refinement:
                     widgets_and_traits += [
                         (self.viewer_label, ['value']),
                         (self.viewer_widget, ['outputs']),
@@ -829,12 +804,12 @@ class AbismalRunner:
 
         self._poll()
 
-        if self.has_phenix:
+        if self.has_refinement:
             threading.Thread(
-                target=self._post_training_phenix_watcher, daemon=True
+                target=self._post_training_refinement_watcher, daemon=True
             ).start()
         else:
-            # No phenix watcher → monitoring is done; tell the Colab poll
+            # No refinement watcher → monitoring is done; tell the Colab poll
             # loop it can stop after one final sync.
             self._monitoring_active = False
 
@@ -849,7 +824,7 @@ class AbismalRunner:
     def _poll(self):
         self._update_history()
         self._update_cchalf()
-        if self.has_phenix:
+        if self.has_refinement:
             self._update_viewer()
             self._update_peaks()
             self._update_r_factors()
@@ -907,8 +882,8 @@ class AbismalRunner:
         """Plot anomalous peak height against epoch, coloured by atom type and
         styled by residue.
 
-        Only anomalous runs with refinement produce peaks.csv -- phenix via
-        AnomalousPeakFinder, torchref via its worker -- so the files being there
+        Only anomalous runs with refinement produce peaks.csv (the torchref
+        worker writes it), so the files being there
         at all is the signal that this plot applies. Nothing is drawn otherwise,
         and the section stays hidden.
         """
@@ -956,15 +931,12 @@ class AbismalRunner:
         )
 
     def _result_dirs(self):
-        """Every refinement result directory under out_dir, either backend."""
-        dirs = []
-        for prefix in ("eff", "torchref"):
-            dirs.extend(glob.glob(str(Path(self.out_dir) / f"{prefix}_*_asu_*_epoch_*")))
-        return sorted(dirs)
+        """Every refinement result directory under out_dir."""
+        return sorted(glob.glob(str(Path(self.out_dir) / "torchref_*_asu_*_epoch_*")))
 
     def _read_r_factors(self):
         """Rwork and Rfree per finished refinement, tagged with epoch and with the
-        refinement ("torchref_0", "eff_1", ...) for runs that refine more than one
+        refinement ("torchref_0", "torchref_1", ...) for runs that refine more than one
         model. None if there are none yet."""
         rows = []
         for d in self._result_dirs():
@@ -1007,12 +979,8 @@ class AbismalRunner:
         )
 
     def _peaks_files(self):
-        """Every peaks.csv under out_dir, from either refinement backend."""
-        files = []
-        for prefix in ("eff", "torchref"):
-            pattern = str(Path(self.out_dir) / f"{prefix}_*_asu_*_epoch_*" / "peaks.csv")
-            files.extend(glob.glob(pattern))
-        return sorted(files)
+        """Every peaks.csv under out_dir."""
+        return sorted(glob.glob(str(Path(self.out_dir) / "torchref_*_asu_*_epoch_*" / "peaks.csv")))
 
     def _read_peaks(self, files=None):
         """Every peaks.csv under out_dir, tagged with its epoch. None if empty."""
@@ -1040,8 +1008,7 @@ class AbismalRunner:
             data['residue'] + '-' + data['seqid'].astype(str) + ':' + data['chain']
         )
         # peaks.csv also carries `name`, the atom name -- but in every run seen
-        # so far (phenix's AnomalousPeakFinder and the torchref worker alike)
-        # it comes out empty, so it implies no element to colour by. The residue
+        # so far it comes out empty, so it implies no element to colour by. The residue
         # type (CYS, MET, ...) is what actually distinguishes anomalous
         # scatterers in practice, so that is the atom-type key instead, kept
         # apart from `Residue` (the specific residue instance) so the plot can
@@ -1065,16 +1032,12 @@ class AbismalRunner:
         )
 
 
-    def _find_latest_phenix_results(self, asu_id=0):
-        # Match both phenix (eff_*) and torchref (torchref_*) result dirs.
+    def _find_latest_refinement(self, asu_id=0):
         # The final refinement (of asu_<id>_final.mtz, after training) sorts after every epoch.
         dirs = []
-        for prefix in ("eff", "torchref"):
-            for tag in ("epoch_*", "final"):
-                pattern = str(
-                    Path(self.out_dir) / f"{prefix}_*_asu_{asu_id}_{tag}"
-                )
-                dirs.extend(glob.glob(pattern))
+        for tag in ("epoch_*", "final"):
+            pattern = str(Path(self.out_dir) / f"torchref_*_asu_{asu_id}_{tag}")
+            dirs.extend(glob.glob(pattern))
         if not dirs:
             return None, None
 
@@ -1096,7 +1059,7 @@ class AbismalRunner:
         return None, None
 
     def _update_viewer(self):
-        pdb_file, mtz_file = self._find_latest_phenix_results()
+        pdb_file, mtz_file = self._find_latest_refinement()
         if pdb_file is None:
             return
         if pdb_file == self._last_pdb and mtz_file == self._last_mtz:
@@ -1114,7 +1077,7 @@ class AbismalRunner:
             # still there and complete.
             payload = viewer.reload_payload
         except Exception:
-            # Still being written by phenix, or deleted under us — retry on the
+            # Still being written by the worker, or deleted under us — retry on the
             # next poll.
             return
 
@@ -1179,8 +1142,8 @@ class AbismalRunner:
                 'metadata': {},
             },)
 
-    def _post_training_phenix_watcher(self, max_unchanged=12):
-        """Keep polling for Phenix results after training exits (Phenix may still be running).
+    def _post_training_refinement_watcher(self, max_unchanged=12):
+        """Keep polling for refinement results after training exits (refinements may still be running).
 
         `_monitoring_active` is the loop's other exit: this thread outlives the child by
         up to `max_unchanged * poll_interval` -- two minutes by default -- and shutdown()

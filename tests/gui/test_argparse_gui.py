@@ -156,11 +156,11 @@ class FakeRunner:
     # was put down *before* the step that deletes the files it is polling.
     events = []
 
-    def __init__(self, args, out_dir, has_phenix=False, total_epochs=None,
+    def __init__(self, args, out_dir, has_refinement=False, total_epochs=None,
                  cwd=None):
         self.args = args
         self.out_dir = out_dir
-        self.has_phenix = has_phenix
+        self.has_refinement = has_refinement
         self.total_epochs = total_epochs
         self.cwd = cwd
         self.started = False
@@ -172,7 +172,7 @@ class FakeRunner:
         FakeRunner.events.append(("constructed", self))
 
     @classmethod
-    def attach(cls, out_dir, has_phenix=False):
+    def attach(cls, out_dir, has_refinement=False):
         return cls.attach_result
 
     def start(self):
@@ -501,7 +501,7 @@ def test_file_selectors_are_wired_to_the_right_options(real_form):
     # `inputs` keeps the accumulating two-panel browser; everything else that
     # names a file gets the compact picker, chosen by the argument's type.
     assert by_dest["inputs"] == "ReflectionFileSelector"
-    for dest in ("eff_files", "torchref_pdb", "r_free_mtz", "reference_mtz",
+    for dest in ("torchref_pdb", "r_free_mtz", "reference_mtz",
                  "out_dir", "posterior_init_file", "scale_init_file"):
         assert by_dest[dest] == "PathSelector", dest
 
@@ -529,8 +529,7 @@ def test_path_pickers_know_what_they_are_picking(real_form):
     # out_dir is the one save target: see tests/gui/test_out_dir.py
     assert modes["out_dir"] == "save"
     assert modes["r_free_mtz"] == "file"
-    # --eff-files and --torchref-pdb are comma-separated lists on the CLI.
-    assert modes["eff_files"] == "files"
+    # --torchref-pdb is a comma-separated list on the CLI.
     assert modes["torchref_pdb"] == "files"
 
 

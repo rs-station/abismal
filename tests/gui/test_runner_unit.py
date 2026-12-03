@@ -134,12 +134,11 @@ def _epoch_dir(root, prefix, epoch, pdb=True, mtz=True, extra=None):
     return directory
 
 
-@pytest.mark.parametrize("prefix", ["eff", "torchref"])
-def test_finds_results_from_either_refinement_backend(runner_factory, tmp_path, prefix):
-    _epoch_dir(tmp_path, prefix, 1)
+def test_finds_torchref_results(runner_factory, tmp_path):
+    _epoch_dir(tmp_path, "torchref", 1)
     runner = runner_factory(out_dir=str(tmp_path))
 
-    pdb_file, mtz_file = runner._find_latest_phenix_results()
+    pdb_file, mtz_file = runner._find_latest_refinement()
 
     assert pdb_file and pdb_file.endswith("refined.pdb")
     assert mtz_file and mtz_file.endswith("refined.mtz")
@@ -152,7 +151,7 @@ def test_epochs_are_ordered_numerically_not_lexicographically(runner_factory, tm
         _epoch_dir(tmp_path, "torchref", epoch)
     runner = runner_factory(out_dir=str(tmp_path))
 
-    pdb_file, _ = runner._find_latest_phenix_results()
+    pdb_file, _ = runner._find_latest_refinement()
 
     assert "epoch_10" in pdb_file
 
@@ -163,7 +162,7 @@ def test_an_incomplete_latest_epoch_falls_back(runner_factory, tmp_path):
     _epoch_dir(tmp_path, "torchref", 2, pdb=False)
     runner = runner_factory(out_dir=str(tmp_path))
 
-    pdb_file, _ = runner._find_latest_phenix_results()
+    pdb_file, _ = runner._find_latest_refinement()
 
     assert "epoch_1" in pdb_file
 
@@ -174,7 +173,7 @@ def test_the_input_mtz_is_not_mistaken_for_a_result(runner_factory, tmp_path):
     (directory / "refined.mtz").write_text("x")
     runner = runner_factory(out_dir=str(tmp_path))
 
-    _, mtz_file = runner._find_latest_phenix_results()
+    _, mtz_file = runner._find_latest_refinement()
 
     assert mtz_file.endswith("refined.mtz")
 
@@ -187,16 +186,16 @@ def test_the_final_refinement_is_shown_once_it_is_complete(runner_factory, tmp_p
     final = tmp_path / "torchref_0_asu_0_final"
     final.mkdir()
     runner = runner_factory(out_dir=str(tmp_path))
-    assert "epoch_10" in runner._find_latest_phenix_results()[0]
+    assert "epoch_10" in runner._find_latest_refinement()[0]
     (final / "refined.pdb").write_text("x")
     (final / "refined.mtz").write_text("x")
-    pdb_file, mtz_file = runner._find_latest_phenix_results()
+    pdb_file, mtz_file = runner._find_latest_refinement()
     assert pdb_file == str(final / "refined.pdb") and mtz_file == str(final / "refined.mtz")
 
 
 def test_no_results_is_a_pair_of_nones(runner_factory, tmp_path):
     runner = runner_factory(out_dir=str(tmp_path))
-    assert runner._find_latest_phenix_results() == (None, None)
+    assert runner._find_latest_refinement() == (None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -211,7 +210,7 @@ def test_the_viewer_is_not_pointed_at_a_file_that_has_gone(runner_factory, tmp_p
     loading forever, and _update_viewer would never retry a path already in _last_pdb.
     """
     directory = H.make_results_template(tmp_path / "torchref_0_asu_0_epoch_1")
-    runner = runner_factory(out_dir=str(tmp_path), has_phenix=True)
+    runner = runner_factory(out_dir=str(tmp_path), has_refinement=True)
     runner._viewer_initialized = True   # past the first render, so a reload is due
 
     os.remove(directory / "refined.pdb")
@@ -224,7 +223,7 @@ def test_the_viewer_is_not_pointed_at_a_file_that_has_gone(runner_factory, tmp_p
 def test_a_result_that_is_still_there_is_rendered(runner_factory, tmp_path):
     """The other half of the guard: it must not block the ordinary case."""
     directory = H.make_results_template(tmp_path / "torchref_0_asu_0_epoch_1")
-    runner = runner_factory(out_dir=str(tmp_path), has_phenix=True)
+    runner = runner_factory(out_dir=str(tmp_path), has_refinement=True)
     runner._viewer_initialized = True
 
     runner._render_epoch(str(directory / "refined.pdb"), str(directory / "refined.mtz"))
@@ -236,7 +235,7 @@ def test_a_result_that_is_still_there_is_rendered(runner_factory, tmp_path):
 
 def test_the_final_refinement_is_labelled_final(runner_factory, tmp_path):
     directory = H.make_results_template(tmp_path / "torchref_0_asu_0_final")
-    runner = runner_factory(out_dir=str(tmp_path), has_phenix=True)
+    runner = runner_factory(out_dir=str(tmp_path), has_refinement=True)
     runner._viewer_initialized = True
     runner._update_viewer()
     assert runner._last_pdb == str(directory / "refined.pdb")
@@ -306,8 +305,8 @@ def test_pid_is_abismal_accepts_this_process_when_it_matches():
 # ---------------------------------------------------------------------------
 
 def test_the_viewer_section_appears_only_with_refinement(runner_factory):
-    plain = runner_factory(has_phenix=False).to_widget()
-    with_viewer = runner_factory(has_phenix=True).to_widget()
+    plain = runner_factory(has_refinement=False).to_widget()
+    with_viewer = runner_factory(has_refinement=True).to_widget()
 
     assert len(with_viewer.children) > len(plain.children)
     labels = " ".join(
@@ -317,7 +316,7 @@ def test_the_viewer_section_appears_only_with_refinement(runner_factory):
 
 
 def test_a_plain_runner_allocates_no_viewer(runner_factory):
-    runner = runner_factory(has_phenix=False)
+    runner = runner_factory(has_refinement=False)
     assert runner.viewer_widget is None
     assert runner._viewer_id is None
 
@@ -383,9 +382,9 @@ def test_shutdown_stops_the_post_training_watcher(runner_factory, tmp_path):
     """
     import threading
 
-    runner = runner_factory(out_dir=str(tmp_path), has_phenix=True)
+    runner = runner_factory(out_dir=str(tmp_path), has_refinement=True)
     watcher = threading.Thread(
-        target=runner._post_training_phenix_watcher, daemon=True
+        target=runner._post_training_refinement_watcher, daemon=True
     )
     watcher.start()
 

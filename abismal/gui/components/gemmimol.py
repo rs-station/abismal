@@ -214,7 +214,7 @@ class GemmiMolViewer():
     removes the server from the picture entirely; the page is self-contained.
 
     The cost is size: roughly 4/3 of the two files, so about 1.5 MB for a typical
-    torchref epoch and up to ~5 MB for one of phenix's larger mtzs.
+    torchref epoch.
     """
 
     def __init__(self, pdb_file=None, mtz_file=None, viewer_id=None):
@@ -241,18 +241,12 @@ class GemmiMolViewer():
     # gemmimol's load_maps_from_mtz takes one flat list and reads it pairwise, so the
     # pairing has to be preserved exactly.
     #
-    # phenix and torchref spell the same maps differently: phenix writes 2FOFCWT/
-    # PH2FOFCWT, torchref writes FWT/PHWT. Only phenix's names were listed here, so
-    # every --torchref-pdb run loaded the anomalous difference map alone and no 2Fo-Fc
-    # map at all -- silently, since a missing column is simply filtered out.
-    #
     # The Fo-Fc maps (FOFCWT/PHFOFCWT, DELFWT/PHDELWT) are deliberately not included;
     # this viewer has always shown 2Fo-Fc plus anomalous, and adding a third map is a
     # display change rather than a fix.
     map_columns = (
-        ('2FOFCWT', 'PH2FOFCWT'),   # phenix   2Fo-Fc
-        ('FWT', 'PHWT'),            # torchref 2Fo-Fc
-        ('ANOM', 'PANOM'),          # anomalous difference, spelled the same by both
+        ('FWT', 'PHWT'),            # 2Fo-Fc
+        ('ANOM', 'PANOM'),          # anomalous difference
     )
 
     @property
