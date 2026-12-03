@@ -21,20 +21,11 @@ args_and_kwargs=(
             "--error-model",
         ),{
             "help": "'ev11' (the default) learns the Evans (2011) error model Var(I) = a·σ² + b²·(s·Î)², s·Î the "
-                    "predicted intensity (detached in the variance), as --error-model-fit says. 'none' uses the "
+                    "predicted intensity (detached in the variance), a and b fitted on the held-out reflections "
+                    "(--holdout-reflections). 'none' uses the "
                     "reported uncertainties.",
             "default": "ev11",
             "choices": ["none", "ev11"],
-        }
-    ),
-    (
-        (
-            "--no-error-model-detach",
-        ),{
-            "help": "--error-model ev11: let the predicted intensity in the variance carry gradient to the scales and "
-                    "the surrogate posterior (detached by default).",
-            "dest": "error_model_detach",
-            "action": "store_false",
         }
     ),
     (
@@ -59,101 +50,6 @@ args_and_kwargs=(
         ),{
             "help": "--error-model ev11: hold a and b at --error-model-a and --error-model-b instead of learning them.",
             "action": "store_true",
-        }
-    ),
-    (
-        (
-            "--error-model-fit",
-        ),{
-            "help": "--error-model ev11: how to learn a and b. 'heldout' (default): by gradient descent on the "
-                    "predictive probability of the held-out reflections (--holdout-reflections) alone, so the rest of "
-                    "the model sees a and b as constants. 'elbo': with the rest of the model, on the ELBO. "
-                    "'online': outside the ELBO, in closed form, from running sums of a weighted least-squares fit of "
-                    "the squared residuals against the mean prediction, updated every training step. "
-                    "'normal': on the ELBO but with a normal likelihood, while the Student t trains the rest of the "
-                    "model (needs a Student t).",
-            "default": "heldout",
-            "choices": ["elbo", "online", "normal", "heldout"],
-        }
-    ),
-    (
-        (
-            "--error-model-form",
-        ),{
-            "help": "--error-model ev11: the variance's form, with p = s*I_pred the predicted intensity and s the scale. "
-                    "'ev11' (default): a*sigma^2 + b^2*p^2. 'photon': adds c*p, a counting term linear in the raw "
-                    "intensity, with c learned on the ELBO (--error-model-fit elbo or normal).",
-            "default": "ev11",
-            "choices": ["ev11", "photon"],
-        }
-    ),
-    (
-        (
-            "--error-model-burnin",
-        ),{
-            "help": "--error-model-fit online or heldout: epochs to hold a and b at their starting values before the fit starts "
-                    "accumulating. Default 0.",
-            "default": 0,
-            "type": int,
-        }
-    ),
-    (
-        (
-            "--error-model-fit-a-only",
-        ),{
-            "help": "--error-model ev11: fit a alone and hold b at --error-model-b (either --error-model-fit).",
-            "action": "store_true",
-        }
-    ),
-    (
-        (
-            "--error-model-learn-dof",
-        ),{
-            "help": "--error-model ev11 with --error-model-fit elbo: also learn the Student t's degrees of freedom, "
-                    "starting from --studentt-dof (held with a and b by --fix-error-model).",
-            "action": "store_true",
-        }
-    ),
-    (
-        (
-            "--error-model-decay",
-        ),{
-            "help": "--error-model-fit online: forget the running sums with this time constant in steps. The default, "
-                    "0, keeps every batch since the burn-in (a cumulative fit).",
-            "default": 0,
-            "type": int,
-        }
-    ),
-    (
-        (
-            "--background",
-        ),{
-            "help": "An additive background term, I_pred = s*T*F^2 + B, from extra outputs of the scale network. "
-                    "'offset': B = sigma*beta, beta a point estimate with a N(0, --background-prior-width^2) penalty. "
-                    "'latent': B ~ N(sigbg*m, sigbg*s) with KL to N(0, sigbg^2), sigbg the integration program's "
-                    "background uncertainty from raw metadata column --background-sigma-column. 'none' (default).",
-            "default": "none",
-            "choices": ["none", "offset", "latent"],
-        }
-    ),
-    (
-        (
-            "--background-prior-width",
-        ),{
-            "help": "--background offset: the prior width of B/sigma, default 1.",
-            "default": 1.0,
-            "type": float,
-        }
-    ),
-    (
-        (
-            "--background-sigma-column",
-        ),{
-            "help": "--background latent: the metadata column (0-based, as the loader orders them) holding the "
-                    "background uncertainty in intensity units: 4 for DIALS (sqrt(background.sum.variance)), 1 for "
-                    "the default MTZ columns (SIGBG).",
-            "default": None,
-            "type": int,
         }
     ),
 )

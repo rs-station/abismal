@@ -1,6 +1,6 @@
 import torch
 from torch import distributions as td
-from abismal.prior.wilson import WilsonPriorBase,AutoWilsonPriorBase
+from abismal.prior.wilson import WilsonPriorBase
 
 
 def WilsonDistribution(centric, epsilon, sigma=1.):
@@ -24,5 +24,3 @@ class WilsonPrior(WilsonPriorBase):
 
     def flat_distribution(self):
         return self.distribution()
-class AutoWilsonPrior(WilsonPrior, AutoWilsonPriorBase):
-    """Wilson prior with learnable scale and b-factor"""

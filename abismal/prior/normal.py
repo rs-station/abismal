@@ -28,17 +28,6 @@ class NormalPrior(PriorBase):
         loc = self.loc * ones
         scale = self.scale * ones
         return td.Normal(loc, scale)
-class MultivariateNormalPrior(NormalPrior):
-    """Multivariate normal distributed prior."""
-    def flat_distribution(self):
-        loc = self.loc * self._ones(self.rac.asu_size)
-        scale = self.scale * self._ones(self.rac.asu_size)
-        # A diagonal normal over the whole ASU, written as a rank-1 low-rank
-        # normal with a zero factor: the dense MultivariateNormal would need an
-        # (asu_size, asu_size) covariance, and this pairs with the low-rank
-        # posterior in torch's analytic KL registry.
-        factor = torch.zeros(self.rac.asu_size, 1, device=loc.device)
-        return td.LowRankMultivariateNormal(loc, factor, scale * scale)
 class HalfNormalPrior(PriorBase):
     """HalfNormally distributed prior."""
     def __init__(self, rac, scale=1.):

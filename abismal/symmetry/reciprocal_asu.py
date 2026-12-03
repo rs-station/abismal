@@ -253,25 +253,3 @@ class ReciprocalASUCollection(torch.nn.Module):
 
     def __len__(self):
         return len(self.reciprocal_asus)
-class ReciprocalASUGraph(ReciprocalASUCollection):
-    def __init__(self, *reciprocal_asus, parents=None, reindexing_ops=None):
-        super().__init__(*reciprocal_asus)
-        if parents is None:
-            parents = list(range(len(reciprocal_asus)))
-        self.parents = [int(i) for i in parents]
-        self.reindexing_ops = reindexing_ops
-
-        parent_asu_id = torch.as_tensor(self.parents)[self.asu_id]
-        Hpa = []
-        for i,rasu in enumerate(self.reciprocal_asus):
-            op = 'x,y,z'
-            if reindexing_ops is not None:
-                op = reindexing_ops[i]
-            Hpa.append(Op(op)(rasu.Hunique.astype(np.int64)))
-        Hpa = torch.as_tensor(np.concatenate(Hpa, axis=0))
-
-        self._buffer('parent_asu_id', parent_asu_id)
-        self._buffer('parent_hkl', Hpa)
-        self._buffer('is_root', parent_asu_id == self.asu_id)
-        self._buffer('parent_miller_id', self._miller_ids(parent_asu_id[:,None], Hpa))
-        self._buffer('has_parent', (self.parent_miller_id >= 0) & (~self.is_root))

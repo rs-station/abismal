@@ -4,14 +4,14 @@
 def build_small_model(metadata_length=3, dmin=4.0, posterior="foldednormal", prior="wilson", standardize=True, reindexing_ops=None, **kwargs):
     """A small but complete VariationalMergingModel, for tests that need a real one."""
     import gemmi
-    from abismal.symmetry import ReciprocalASU, ReciprocalASUGraph
+    from abismal.symmetry import ReciprocalASU, ReciprocalASUCollection
     from abismal.merging import VariationalMergingModel
     from abismal.scaling import ImageScaler
     from abismal.likelihood import NormalLikelihood
 
     cell = gemmi.UnitCell(34., 45., 98., 90., 90., 90.)
     sg = gemmi.SpaceGroup("P 21 21 21")
-    rac = ReciprocalASUGraph(ReciprocalASU(cell, sg, dmin, anomalous=True))
+    rac = ReciprocalASUCollection(ReciprocalASU(cell, sg, dmin, anomalous=True))
     if prior == "wilson":
         from abismal.prior.structure_factor.wilson import WilsonPrior
         prior = WilsonPrior(rac)

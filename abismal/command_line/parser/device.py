@@ -78,14 +78,6 @@ args_and_kwargs = (
     ),
     (
         (
-            "--debug",
-        ),{
-            "help": "Set various behaviors helpful for debugging.",
-            "action" : "store_true",
-        }
-    ),
-    (
-        (
             "--embed",
         ),{
             "help": "Embed into an IPython shell just before and just after the model is trained. Helpful for debugging.",

@@ -22,24 +22,8 @@ class VariationalMergingModel(torch.nn.Module):
             reindexing_ops=None,
             standardize=False,
             kl_reflection_weights='none',
-            background=None,
-            background_prior_width=1.,
-            background_sigma_column=None,
         ):
         super().__init__()
-        # An additive background term, I_pred = s * T * F**2 + B, from extra outputs of the scale network:
-        #   'offset': B = sigma * beta, beta a point estimate with the penalty beta**2 / (2 * background_prior_width**2)
-        #             per observation (a MAP prior N(0, width**2) on B / sigma);
-        #   'latent': B ~ q = N(sigbg * m, sigbg * s), KL(q || N(0, sigbg**2)) per observation, sigbg the integration
-        #             program's background uncertainty, raw metadata column `background_sigma_column`.
-        # The penalty and KL are averaged over the batch's observations, like the likelihood.
-        if background not in (None, 'offset', 'latent'):
-            raise ValueError(f"background must be None, 'offset' or 'latent', not {background!r}")
-        if background == 'latent' and background_sigma_column is None:
-            raise ValueError("background='latent' needs background_sigma_column")
-        self.background = background
-        self.background_prior_width = background_prior_width
-        self.background_sigma_column = background_sigma_column
         self.epsilon = epsilon
         self.likelihood = likelihood
         self.prior = prior
@@ -115,35 +99,7 @@ class VariationalMergingModel(torch.nn.Module):
         The negative log likelihood and KL divergence are reported through
         `abismal.tracking`.
         """
-        if self.surrogate_posterior.independent:
-            return self._call_independent(inputs, mc_samples=mc_samples, training=training)
-        return self._call_dependent(inputs, mc_samples=mc_samples, training=training)
-
-    def _split_background(self, scale, raw_metadata, sigiobs, mc_samples):
-        """The scales and the additive background B for each observation (0. without a background model)."""
-        if self.background is None:
-            return scale, 0.
-        scale, params = scale
-        if self.background == 'offset':
-            beta = params[:, :1]
-            b = sigiobs * beta
-            tracking.add_loss((0.5 * torch.square(beta / self.background_prior_width)).mean())
-        else:
-            sigbg = raw_metadata[:, self.background_sigma_column:self.background_sigma_column + 1].to(sigiobs.dtype)
-            if self.standardize_intensity is not None:
-                sigbg = self.standardize_intensity.standardize(sigbg)
-            sigbg = sigbg.clamp_min(1e-12)
-            m = params[:, :1]
-            s = torch.nn.functional.softplus(params[:, 1:2] + 0.5413) + 1e-4  # softplus(0.5413) = 1: q starts as the prior
-            b = sigbg * (m + s * torch.randn(m.shape[0], mc_samples, device=m.device, dtype=m.dtype))
-            kl = 0.5 * (m * m + s * s - 1.) - torch.log(s)
-            tracking.add_loss(kl.mean())
-            tracking.add_metric(kl.mean().detach(), 'KL_B')
-            tracking.add_metric(s.mean().detach(), 'B_s')
-        bmean = b.mean(-1) if b.dim() > 1 else b[:, 0]
-        tracking.add_metric((bmean / sigiobs[:, 0]).mean().detach(), 'B/σ')
-        tracking.add_metric((bmean / sigiobs[:, 0]).abs().mean().detach(), '|B|/σ')
-        return scale, b
+        return self._call_independent(inputs, mc_samples=mc_samples, training=training)
 
     def _posterior_features(self, asu_id, hkl, dtype):
         """
@@ -158,12 +114,8 @@ class VariationalMergingModel(torch.nn.Module):
             return None
         with torch.no_grad():
             posterior = self.surrogate_posterior
-            if posterior.independent:
-                q = posterior.distribution(asu_id, hkl)
-                features = torch.stack([q.mean, q.stddev], -1).reshape(-1, 2)
-            else:
-                q = posterior.flat_distribution()
-                features = posterior.rac.gather(torch.stack([q.mean, q.stddev], -1), asu_id, hkl).reshape(-1, 2)
+            q = posterior.distribution(asu_id, hkl)
+            features = torch.stack([q.mean, q.stddev], -1).reshape(-1, 2)
             valid = posterior.rac.valid(asu_id, hkl).reshape(-1, 1)
             return features.to(dtype) * valid.to(dtype)
 
@@ -207,14 +159,11 @@ class VariationalMergingModel(torch.nn.Module):
     @torch.no_grad()
     def _kl_reflection_weight(self, asu_id, hkl):
         """
-        Each observation's weight on its reflection's KL. 'exact': 1/n_h, so that a reflection's prior counts once
-        against its n_h likelihood terms, the ELBO itself. 'standardized': 1/n_h over its mean over the reflections seen
-        so far, so that --kl-weight sets the overall strength. 1 for everything before any reflection has been counted.
+        Each observation's weight on its reflection's KL, 'exact': 1/n_h, so that a reflection's prior counts once
+        against its n_h likelihood terms, the ELBO itself. 1 for everything before any reflection has been counted.
         """
         seen = self.kl_counts > 0
         inverse = 1. / self.kl_counts.clamp_min(1.)
-        if self.kl_reflection_weights == 'standardized':
-            inverse = inverse / ((inverse * seen).sum() / seen.sum().clamp_min(1)).clamp_min(1e-30)
         weight = torch.where(seen.any(), inverse, torch.ones_like(inverse))
         return self.surrogate_posterior.rac.gather(weight, asu_id, hkl)
 
@@ -238,109 +187,14 @@ class VariationalMergingModel(torch.nn.Module):
 
     def _fit_error_model(self, training, ipred, iobs, sigiobs, valid, context):
         """
-        Ev11's fits outside the ELBO. With held-out reflections in the batch (context weight 0, see
-        --holdout-reflections), a and b fit to those rows only, which trained neither their structure factors nor their
-        image's scales; without, the online fit uses the training rows.
+        Ev11's a and b train on the batch's held-out reflections (context weight 0, see --holdout-reflections) alone,
+        which trained neither their structure factors nor their image's scales.
         """
-        fit = getattr(self.likelihood, 'fit', None)
-        if not training or fit not in ('online', 'heldout'):
-            return
-        if context is None:
-            if fit == 'online':
-                self.likelihood.online_update(ipred, iobs, sigiobs, valid)
+        if not training or context is None or not hasattr(self.likelihood, 'heldout_loss') \
+                or getattr(self.likelihood, 'fixed', False):
             return
         held = valid & (context <= 0)[:, None]
-        if fit == 'online':
-            # The held-out residuals include the posterior's predictive spread, which the likelihood already adds by
-            # averaging over the samples, so it comes off.
-            self.likelihood.online_update(ipred, iobs, sigiobs, held, subtract_spread=True)
-        else:
-            # a and b train on the held-out rows' predictive probability, and only on it.
-            tracking.add_loss(self.likelihood.heldout_loss(ipred, iobs, sigiobs, held))
-
-    def _call_dependent(self, inputs, mc_samples=None, training=None):
-        """
-        Used for posteriors in which different miller indices are statistically dependent such as the MultivariateNormalPosterior
-        """
-        if mc_samples is None:
-            mc_samples = self.mc_samples
-
-        raw_metadata = inputs.metadata
-        inputs = self.standardize_inputs(inputs, training=training)
-
-        asu_id = inputs.asu_id
-        hkl_in = inputs.hkl
-        iobs = inputs.iobs
-        sigiobs = inputs.sigiobs
-        image_id = inputs.image_id
-        num_images = inputs.num_images
-
-        scale = self.scale_model(
-            inputs,
-            mc_samples=mc_samples,
-            training=training,
-            features=self._posterior_features(asu_id, hkl_in, iobs.dtype),
-        )
-        scale, background = self._split_background(scale, raw_metadata, sigiobs, mc_samples)
-        context, loss_weight = row_weights(inputs)
-
-        ll = None
-        image_ll = None
-        valid = None
-        ipred = None
-        hkl = None
-        q = self.surrogate_posterior.flat_distribution()
-        z = q.rsample((mc_samples,))
-
-        p = self.prior.flat_distribution()
-        kl_div = self.surrogate_posterior.compute_kl_terms(q, p, samples=z)
-
-        for op in self.reindexing_ops:
-            _hkl = op(hkl_in)
-            _ipred = self.surrogate_posterior.rac.gather(
-                z.transpose(0, 1),
-                asu_id,
-                _hkl,
-            )
-
-            if self.surrogate_posterior.parameterization == 'structure_factor':
-                _ipred = torch.square(_ipred)
-            if self.surrogate_posterior.trend is not None:
-                _ipred = _ipred * self.surrogate_posterior.trend(asu_id, _hkl)
-            _ipred = _ipred * scale + background
-
-            _ll = self.likelihood(_ipred, iobs, sigiobs)
-
-            _valid = self.surrogate_posterior.rac.valid(asu_id, _hkl)
-            # Each image's operator is chosen on the reflections that inform it (not on held-out ones).
-            _informs = _valid if context is None else _valid & (context > 0)[:, None]
-            _image_ll = self._image_log_likelihood(_ll, _informs, image_id, num_images)
-
-            idx = None if image_ll is None else _image_ll > image_ll
-            ll = self._select(ll, idx, image_id, _ll)
-            ipred = self._select(ipred, idx, image_id, _ipred)
-            valid = self._select(valid, idx, image_id, _valid)
-            hkl = self._select(hkl, idx, image_id, _hkl)
-            image_ll = _image_ll if image_ll is None else torch.where(idx, _image_ll, image_ll)
-
-        if training:
-            self.surrogate_posterior.register_seen(asu_id, hkl, loss_weight)
-
-        self._fit_error_model(training, ipred, iobs, sigiobs, valid, context)
-        self.likelihood.register_metrics(ipred, iobs, sigiobs, weight=loss_weight)
-
-        counted = valid if loss_weight is None else valid * loss_weight[:, None]
-        ll = self._observation_mean(ll, counted)
-        kl_div = kl_div.mean()
-
-        tracking.add_metric(-ll, name='NLL')
-        tracking.add_loss(-ll)
-
-        tracking.add_metric(kl_div, name='KL')
-        tracking.add_loss(self.kl_weight * kl_div)
-
-        ipred_avg = ipred.mean(-1)
-        return ipred_avg
+        tracking.add_loss(self.likelihood.heldout_loss(ipred, iobs, sigiobs, held))
 
     def _call_independent(self, inputs, mc_samples=None, training=None):
         """
@@ -349,7 +203,6 @@ class VariationalMergingModel(torch.nn.Module):
         if mc_samples is None:
             mc_samples = self.mc_samples
 
-        raw_metadata = inputs.metadata
         inputs = self.standardize_inputs(inputs, training=training)
 
         asu_id = inputs.asu_id
@@ -365,7 +218,6 @@ class VariationalMergingModel(torch.nn.Module):
             training=training,
             features=self._posterior_features(asu_id, hkl_in, iobs.dtype),
         )
-        scale, background = self._split_background(scale, raw_metadata, sigiobs, mc_samples)
         context, loss_weight = row_weights(inputs)
 
         ll = None
@@ -389,7 +241,7 @@ class VariationalMergingModel(torch.nn.Module):
                 _ipred = torch.square(_ipred)
             if self.surrogate_posterior.trend is not None:
                 _ipred = _ipred * self.surrogate_posterior.trend(asu_id, _hkl)
-            _ipred = _ipred * scale + background
+            _ipred = _ipred * scale
 
             _ll = self.likelihood(_ipred, iobs, sigiobs)
 
@@ -426,7 +278,7 @@ class VariationalMergingModel(torch.nn.Module):
             merged_rows = valid if loss_weight is None else valid & (loss_weight > 0)[:, None]
             self.surrogate_posterior.online_merge.update(
                 asu_id, hkl, hkl_in, merged_rows, scale, iobs, variance, image_id, num_images,
-                first_pass=inputs.first_pass, background=background)
+                first_pass=inputs.first_pass)
         self._fit_error_model(training, ipred, iobs, sigiobs, valid, context)
         self.likelihood.register_metrics(ipred, iobs, sigiobs, weight=loss_weight)
 

@@ -100,6 +100,17 @@ def _args(payload, path):
     return Namespace(**args)
 
 
+# Buffers that checkpoints from before the December 2026 cleanup carry and today's model no longer has: the
+# double-Wilson graph's parent maps on every reciprocal ASU collection, and the held-out Ev11 fit's step counter.
+_REMOVED_BUFFERS = ("parent_asu_id", "parent_hkl", "is_root", "parent_miller_id", "has_parent", "likelihood.steps")
+
+
+def _drop_removed(state_dict):
+    """`state_dict` without the buffers of features abismal no longer has (see _REMOVED_BUFFERS)."""
+    return {k: v for k, v in state_dict.items()
+            if not any(k == r or k.endswith("." + r) for r in _REMOVED_BUFFERS)}
+
+
 def load_model(path, map_location="cpu"):
     """
     Rebuild a model saved with `save_model`, weights included.
@@ -107,7 +118,7 @@ def load_model(path, map_location="cpu"):
     from abismal.build import build_model
     payload = _load(path, map_location)
     model = build_model(_args(payload, path), payload["facts"])
-    model.load_state_dict(payload["state_dict"])
+    model.load_state_dict(_drop_removed(payload["state_dict"]))
     return model.to(map_location)
 
 
@@ -139,6 +150,6 @@ def load_weights(path, module, prefix):
     `module`. Works for checkpoints from any abismal version, since it uses
     only the state_dict.
     """
-    state_dict = _load(path, "cpu")["state_dict"]
+    state_dict = _drop_removed(_load(path, "cpu")["state_dict"])
     head = prefix + "."
     module.load_state_dict({k[len(head):]: v for k, v in state_dict.items() if k.startswith(head)})

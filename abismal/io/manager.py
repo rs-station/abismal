@@ -52,7 +52,7 @@ def _split_metadata_keys(value):
 def calibrates_on_heldout(args):
     """Whether training batches carry the held-out reflections for the error model: Ev11 fitted outside the ELBO."""
     return bool(getattr(args, 'holdout_reflections', None)) and getattr(args, 'error_model', None) == 'ev11' and \
-        getattr(args, 'error_model_fit', None) in ('online', 'heldout') and not getattr(args, 'fix_error_model', False)
+        not getattr(args, 'fix_error_model', False)
 
 
 def reference_spacegroup(reference_mtz):
@@ -122,9 +122,6 @@ class DataManager:
         # the unseeded tf.data shuffle did. The train/test split and the
         # ambiguation are deterministic regardless.
         self.seed = seed
-        if holdout_reflections and test_fraction:
-            raise ValueError("Validate on held-out reflections (--holdout-reflections) or held-out images "
-                             "(--test-fraction), not both: set the other to 0")
         self.holdout_reflections = holdout_reflections
         self.holdout_calibrate = holdout_calibrate
 
@@ -145,7 +142,6 @@ class DataManager:
             num_cpus = parser.num_cpus,
             separate = parser.separate,
             wavelength = parser.wavelength,
-            test_fraction = parser.test_fraction,
             separate_friedel_mates = parser.separate_friedel_mates,
             cell_tol = parser.fractional_cell_tolerance,
             isigi_cutoff = parser.isigi_cutoff,
@@ -325,7 +321,8 @@ class DataManager:
         """
         if data is None:
             data = self.get_dataset()
-        # Held-out reflections replace the default split; an explicit test fraction (the half datasets) splits images.
+        # Held-out reflections are the validation split; an explicit test fraction (abismal.cchalf's half datasets)
+        # splits images.
         holdout = self.holdout_reflections and test_fraction is None
         if test_fraction is None:
             test_fraction = self.test_fraction

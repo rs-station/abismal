@@ -59,8 +59,7 @@ class OnlineMerge(torch.nn.Module):
 
     @torch.compiler.disable
     @torch.no_grad()
-    def update(self, asu_id, hkl, hkl_in, valid, scale, iobs, variance, image_id, num_images, first_pass=None,
-               background=0.):
+    def update(self, asu_id, hkl, hkl_in, valid, scale, iobs, variance, image_id, num_images, first_pass=None):
         """
         Add a training batch. `hkl` are the indices under each image's chosen reindexing operator, `hkl_in` the
         observed ones (for the halves), `scale` (reflections, mc samples) the scales with the image factors,
@@ -82,11 +81,7 @@ class OnlineMerge(torch.nn.Module):
         self.visits.mul_(gamma).add_(float(num_images))
 
         s = scale.detach().to(torch.float64).mean(-1)
-        if torch.is_tensor(background):
-            bg = background.detach().to(torch.float64).reshape(len(s), -1).mean(-1)
-        else:
-            bg = float(background)
-        i = iobs.detach().to(torch.float64).reshape(-1) - bg
+        i = iobs.detach().to(torch.float64).reshape(-1)
         v = variance.detach().to(torch.float64).reshape(-1)
         ok = valid.reshape(-1) & torch.isfinite(i) & (v > 0.) & (s > 0.)
         ids = self.rac._miller_ids(asu_id, hkl).reshape(-1)

@@ -21,7 +21,7 @@ def test_on_by_default_and_off_with_the_flag():
 
 @pytest.mark.parametrize("flags", [
     (),
-    ("--prior-distribution", "normal", "--posterior-distribution", "normal", "--posterior-rank", "2"),
+    ("--prior-distribution", "normal", "--posterior-distribution", "normal"),
 ])
 def test_the_features_are_the_posterior_mean_and_stddev(flags):
     model, _ = build_cli_model(*flags)
@@ -35,7 +35,7 @@ def test_the_features_are_the_posterior_mean_and_stddev(flags):
 
 @pytest.mark.parametrize("flags", [
     (),
-    ("--prior-distribution", "normal", "--posterior-distribution", "normal", "--posterior-rank", "2"),
+    ("--prior-distribution", "normal", "--posterior-distribution", "normal"),
 ])
 def test_they_carry_no_gradient_to_the_posterior(flags):
     """The scale model reads the estimates; only the likelihood and KL move them."""

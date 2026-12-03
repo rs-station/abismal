@@ -51,21 +51,21 @@ def synthetic_images(rac, n_images, n_refls, metadata_length=5, seed=0):
 
 
 def build(args, metadata_length, cell, spacegroup):
-    from abismal.symmetry import ReciprocalASU, ReciprocalASUGraph
+    from abismal.symmetry import ReciprocalASU, ReciprocalASUCollection
     from abismal.prior.structure_factor.wilson import WilsonPrior
     from abismal.surrogate_posterior.structure_factor import FoldedNormalPosterior
     from abismal.scaling import ImageScaler
     from abismal.likelihood import StudentTLikelihood
     from abismal.merging import VariationalMergingModel
 
-    rac = ReciprocalASUGraph(ReciprocalASU(cell, spacegroup, args.dmin, anomalous=args.anomalous))
+    rac = ReciprocalASUCollection(ReciprocalASU(cell, spacegroup, args.dmin, anomalous=args.anomalous))
     prior = WilsonPrior(rac)
     loc = prior.flat_distribution().mean
     q = FoldedNormalPosterior(rac, loc_init=loc, scale_init=prior.flat_distribution().stddev)
     scale = ImageScaler(
         metadata_length, mlp_width=args.d_model, mlp_depth=args.layers,
         hidden_units=2 * args.d_model, prior_name="lognormal", pre_activation="relu",
-        batch_normalize=False, precision=getattr(args, "precision", "float32"),
+        precision=getattr(args, "precision", "float32"),
     )
     return VariationalMergingModel(
         scale, q, prior, StudentTLikelihood(32.), mc_samples=args.mc_samples, standardize=True,

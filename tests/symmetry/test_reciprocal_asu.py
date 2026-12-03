@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 import torch
 
-from abismal.symmetry import Op, ReciprocalASU, ReciprocalASUCollection, ReciprocalASUGraph
+from abismal.symmetry import Op, ReciprocalASU, ReciprocalASUCollection
 
 
 CELL = gemmi.UnitCell(34., 45., 98., 90., 90., 90.)

@@ -6,7 +6,7 @@ calibrated, u is uniform on [0, 1], so a histogram of u should be flat. A U shap
 a hump too wide, a slope a bias, and one empty tail with the other full a wrong shape or an offset.
 
 The held-out rows are the ones --holdout-reflections kept out of training (they still fit the error model's a and b,
-so the overall width is slightly flattered; --rows test uses a --test-fraction split that trained nothing). The rows
+so the overall width is slightly flattered). The rows
 are split by predicted signal p/sigma (fixed bins), by resolution and by image strength (quartiles of each).
 
 Writes, into --out (default RUN_DIR/calibration):
@@ -110,7 +110,7 @@ def collect(model, stream, device, rows='heldout'):
         valid = valid.reshape(-1).bool() & torch.isfinite(ipred).all(-1)
         if rows == 'heldout':
             if context is None:
-                raise ValueError("this run has no held-out reflections (--holdout-reflections); try --rows test")
+                raise ValueError("this run has no held-out reflections (--holdout-reflections)")
             m = valid & (context.reshape(-1) <= 0)
             ctx = (context.reshape(-1) > 0).double()
         else:
@@ -210,9 +210,6 @@ def main(args=None):
     parser.add_argument("target", help="An abismal output directory (uses its epoch_N.pt checkpoints) or one checkpoint.")
     parser.add_argument("--epochs", nargs='+', default=None,
                         help="Epochs to check, or 'all'. Default: the last one.")
-    parser.add_argument("--rows", choices=['heldout', 'test'], default='heldout',
-                        help="'heldout' (default): the reflections --holdout-reflections kept out of training. "
-                             "'test': the images of a --test-fraction split.")
     parser.add_argument("--mixture", action='store_true',
                         help="Score under the full Monte Carlo mixture instead of the plugin distribution "
                              "(the same family about the mean prediction, as Ev11's held-out score uses).")
@@ -224,6 +221,7 @@ def main(args=None):
     parser.add_argument("--precision", default="auto", choices=["auto", "float32", "bfloat16"],
                         help="Precision of the scale model's networks. Default 'auto', as in training.")
     a = parser.parse_args(args)
+    a.rows = 'heldout'
 
     import torch
     import pandas as pd
@@ -244,10 +242,7 @@ def main(args=None):
         torch.manual_seed(a.seed)
         dm = DataManager.from_parser(load_args(path))
         dm.shuffle_buffer_size = 0
-        train, test = dm.get_train_test_splits(repeat_train=False, repeat_test=False)
-        stream = train if a.rows == 'heldout' else test
-        if stream is None:
-            raise ValueError("this run has no test split (--test-fraction); use --rows heldout")
+        stream, _ = dm.get_train_test_splits(repeat_train=False, repeat_test=False)
         model = load_model(path, map_location=device).to(device)
         model.scale_model.precision = precision
         rows = run_pit(model, stream, device, rows=a.rows, mixture=a.mixture)

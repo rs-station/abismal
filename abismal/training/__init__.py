@@ -52,54 +52,6 @@ def piecewise_constant(boundary, before, after):
     return learning_rate
 
 
-def cosine_decay(total_steps, initial, final):
-    """Half a cosine from `initial` at step 0 to `final` at `total_steps`, then held at `final`, as a function of step."""
-    if total_steps <= 0:
-        raise ValueError(f"a cosine schedule needs a positive number of steps, not {total_steps}")
-    def learning_rate(step):
-        t = min(float(step), total_steps) / total_steps
-        return final + 0.5 * (initial - final) * (1. + math.cos(math.pi * t))
-    return learning_rate
-
-
-class EarlyStopping(Callback):
-    """Stop training when `monitor` has not improved for `patience` epochs."""
-    def __init__(self, monitor="val_loss", patience=0, mode="min", min_delta=0.):
-        self.monitor = monitor
-        self.patience = patience
-        self.mode = mode
-        self.min_delta = abs(min_delta)
-        self.best = None
-        self.wait = 0
-        self._warned = False
-
-    def _improved(self, value):
-        if self.best is None:
-            return True
-        if self.mode == "max":
-            return value > self.best + self.min_delta
-        return value < self.best - self.min_delta
-
-    def on_epoch_end(self, epoch, logs=None):
-        logs = logs or {}
-        if self.monitor not in logs:
-            if not self._warned:
-                warnings.warn(
-                    f"Early stopping conditioned on metric `{self.monitor}` which is "
-                    f"not available. Available metrics are: {','.join(logs)}"
-                )
-                self._warned = True
-            return
-        value = logs[self.monitor]
-        if self._improved(value):
-            self.best = value
-            self.wait = 0
-            return
-        self.wait += 1
-        if self.wait >= self.patience:
-            self.trainer.stop_training = True
-
-
 class _RunningMeans:
     """
     Per-epoch means of metric tensors, kept on the device until read.

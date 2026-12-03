@@ -24,7 +24,6 @@ base_flags = (
     "--shuffle-buffer-size=10",
     "--steps-per-epoch=10",
     "--num-cpus=1",
-    "--debug",
 )
 
 def run_abismal(flags, files, additional_asserts=()):
@@ -180,21 +179,6 @@ def test_posteriors(conventional_mtz, kind, distribution):
     )
 
 
-def test_multivariate_normal_posterior(conventional_mtz):
-    flags = base_flags  + (
-        f"--posterior-type=structure_factor",
-        f"--posterior-distribution=normal",
-        f"--posterior-rank=3",
-        f"--prior-distribution=normal",
-    )
-    files = [
-        conventional_mtz,
-    ]
-    run_abismal(
-        flags,
-        files,
-    )
-
 def test_separate(conventional_mtz):
     flags = base_flags + ('--separate',)
     files = [
@@ -223,20 +207,3 @@ def test_plain_feed_forward_layers(conventional_mtz):
         flags,
         files,
     )
-
-
-def test_multivariate_wilson_prior(conventional_mtz):
-    flags = base_flags  + (
-        f"--parents=0,0",
-        f"-r 0.0,0.99",
-        f"--prior-distribution=wilson",
-    )
-    files = [
-        conventional_mtz,
-        conventional_mtz,
-    ]
-    run_abismal(
-        flags,
-        files,
-    )
-

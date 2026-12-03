@@ -30,28 +30,17 @@ def facts_from(dm, train):
     }
 
 
-def _empirical_wilson(WilsonPrior, rac, data, standardize):
-    """A Wilson prior with Σ from the data, or a placeholder Σ without data."""
-    if data is None:
-        return WilsonPrior(rac)
-    from abismal.status import status
-    status("Estimating the Wilson prior from the data")
-    return WilsonPrior.with_empirical_sigma(rac, data, standardize=standardize)
-
-
 def build_model(args, facts, data=None, precision="float32"):
     """
     Build the `VariationalMergingModel` that `args` describe for data with these
     `facts` (see `facts_from`).
 
-    `data` is the training stream, used only to initialize an empirical Wilson
-    prior's Σ. Without it that Σ is a placeholder, which loading a state_dict
-    replaces. The arguments and facts are kept on the model as `model.spec`, so
+    `data` is unused and kept for callers that pass it. The arguments and facts are kept on the model as `model.spec`, so
     that `abismal.saving.save_model` can write them next to the weights.
     """
     import gemmi
     import torch
-    from abismal.symmetry import ReciprocalASU, ReciprocalASUGraph, merge_dmin
+    from abismal.symmetry import ReciprocalASU, ReciprocalASUCollection, merge_dmin
     from abismal.merging import VariationalMergingModel
     from abismal.scaling import ImageScaler
     from abismal.likelihood import StudentTLikelihood, NormalLikelihood, Ev11Likelihood
@@ -94,69 +83,35 @@ def build_model(args, facts, data=None, precision="float32"):
         )
 
     logger.info("Combining reciprocal ASUs as collection")
-    rac = ReciprocalASUGraph(
-        *rasu,
-        parents=args.parents,
-        reindexing_ops=args.reindexing_ops,
-    )
-
-    posterior_kwargs = {}
+    rac = ReciprocalASUCollection(*rasu)
 
     standardize_inputs = True
-    if args.prior_distribution in ["wilson", "empirical_wilson"]:
-        if args.parents is not None:
-            from abismal.prior.structure_factor.wilson import MultiWilsonPrior
-
-            prior = MultiWilsonPrior(
-                rac,
-                args.prior_correlation,
-            )
-            posterior_kwargs['independent'] = False
-        elif args.posterior_type == "intensity":
+    if args.prior_distribution == "wilson":
+        if args.posterior_type == "intensity":
             from abismal.prior.intensity.wilson import WilsonPrior
-            if args.prior_distribution == 'empirical_wilson':
-                prior = _empirical_wilson(WilsonPrior, rac, data, standardize_inputs)
-            else:
-                prior = WilsonPrior(rac)
         else:
             from abismal.prior.structure_factor.wilson import WilsonPrior
-            if args.prior_distribution == 'empirical_wilson':
-                prior = _empirical_wilson(WilsonPrior, rac, data, standardize_inputs)
-            else:
-                prior = WilsonPrior(rac)
-        loc_init = prior.flat_distribution().mean
-        #scale_init = args.init_scale * loc_init
-        scale_init = prior.flat_distribution().stddev
-        scale_init = args.init_scale * scale_init
-    elif args.prior_distribution == 'auto_wilson':
-        from abismal.prior.structure_factor.wilson import AutoWilsonPrior
-        prior = AutoWilsonPrior(rac, learn_k=not args.auto_wilson_fixed_scale)
-        # As for the flat Wilson prior: start the posteriors at the prior's
-        # mean and a scale of init_scale times its standard deviation.
+        prior = WilsonPrior(rac)
+        # Start the posteriors at the prior's mean and init_scale times its standard deviation.
         loc_init = prior.flat_distribution().mean
         scale_init = args.init_scale * prior.flat_distribution().stddev
     elif args.prior_distribution == "normal":
         from abismal.prior.normal import NormalPrior
-
         prior = NormalPrior(rac)
         loc_init = torch.ones_like(prior.flat_distribution().mean)
         scale_init = args.init_scale * loc_init
-        if args.posterior_rank > 1:
-            from abismal.prior.normal import MultivariateNormalPrior
-
-            prior = MultivariateNormalPrior(rac)
     elif args.prior_distribution == "halfnormal":
         from abismal.prior.normal import HalfNormalPrior
         prior = HalfNormalPrior(rac)
         loc_init = torch.ones_like(prior.flat_distribution().mean)
         scale_init = args.init_scale * loc_init
 
-    posterior_kwargs.update({
+    posterior_kwargs = {
         "rac": rac,
         "loc_init": loc_init,
         "scale_init": scale_init,
         "epsilon": args.epsilon,
-    })
+    }
 
     if args.posterior_type == "intensity":
         if args.posterior_distribution == "foldednormal":
@@ -176,16 +131,9 @@ def build_model(args, facts, data=None, precision="float32"):
         elif args.posterior_distribution == "nakagami":
             raise ValueError("Nakagami distributed intensity posteriors are not supported.")
         elif args.posterior_distribution == "normal":
-            if args.posterior_rank == 1:
-                from abismal.surrogate_posterior.intensity.normal import (
-                    NormalPosterior as Posterior,
-                )
-            else:
-                from abismal.surrogate_posterior.intensity.normal import (
-                    MultivariateNormalPosterior as Posterior,
-                )
-
-                posterior_kwargs["rank"] = args.posterior_rank
+            from abismal.surrogate_posterior.intensity.normal import (
+                NormalPosterior as Posterior,
+            )
     elif args.posterior_type == "structure_factor":
         if args.posterior_distribution == "foldednormal":
             from abismal.surrogate_posterior.structure_factor.folded_normal import (
@@ -204,25 +152,15 @@ def build_model(args, facts, data=None, precision="float32"):
                 LogNormalPosterior as Posterior,
             )
         elif args.posterior_distribution == "normal":
-            if args.posterior_rank == 1:
-                from abismal.surrogate_posterior.structure_factor.normal import (
-                    NormalPosterior as Posterior,
-                )
-            else:
-                from abismal.surrogate_posterior.structure_factor.normal import (
-                    MultivariateNormalPosterior as Posterior,
-                )
-
-                posterior_kwargs["rank"] = args.posterior_rank
+            from abismal.surrogate_posterior.structure_factor.normal import (
+                NormalPosterior as Posterior,
+            )
 
     surrogate_posterior = Posterior(**posterior_kwargs)
-    if args.posterior_trend != 'none':
-        from abismal.surrogate_posterior.trend import ResolutionTrend
-        surrogate_posterior.trend = ResolutionTrend(rac, args.posterior_trend, args.posterior_trend_knots, args.posterior_trend_aniso,
-                                                     args.posterior_trend_anchor)
+    from abismal.surrogate_posterior.trend import ResolutionTrend
+    surrogate_posterior.trend = ResolutionTrend(rac)
 
-    if getattr(args, 'online_merge', False) and surrogate_posterior.independent:
-        # Only independent posteriors: the dependent (multivariate) path does not keep the merge.
+    if getattr(args, 'online_merge', False):
         from abismal.merging.online_merge import OnlineMerge
         surrogate_posterior.online_merge = OnlineMerge(rac, args.steps_per_epoch)
 
@@ -234,34 +172,24 @@ def build_model(args, facts, data=None, precision="float32"):
         activation=args.activation,
         kl_weight=args.scale_kl_weight,
         epsilon=args.epsilon,
-        ff_epsilon=args.ff_epsilon,
+        ff_epsilon=0.,
         prior_name=args.scale_prior_distribution,
         posterior_name=args.scale_posterior_distribution,
         bijector_name=args.scale_posterior_bijector,
         pre_activation=args.pre_activation,
         gated=args.gated,
-        dropout=args.dropout,
-        batch_normalize=args.batch_normalize,
         metadata_noise_factor=args.metadata_noise_factor,
         precision=precision,
         share_weights=True,
         posterior_features=2 if args.posterior_features else 0,
-        background_outputs={'none': 0, 'offset': 1, 'latent': 2}[args.background],
-        prior_mode=getattr(args, 'scale_prior_mode', 'decoded'),
-        prior_detach=getattr(args, 'scale_prior_detach', True),
     )
 
-    if args.error_model == 'ev11' and args.error_model_fit == 'heldout' and not args.fix_error_model \
-            and not getattr(args, 'holdout_reflections', None):
-        raise ValueError("--error-model-fit heldout trains a and b on the held-out reflections: it needs "
-                         "--holdout-reflections > 0 (or another --error-model-fit)")
+    if args.error_model == 'ev11' and not args.fix_error_model and not getattr(args, 'holdout_reflections', None):
+        raise ValueError("--error-model ev11 trains a and b on the held-out reflections: it needs "
+                         "--holdout-reflections > 0 (or --fix-error-model)")
     if args.error_model == 'ev11':
         likelihood = Ev11Likelihood(a=args.error_model_a, b=args.error_model_b, degrees_of_freedom=args.studentt_dof,
-                                    detach=args.error_model_detach, fixed=args.fix_error_model,
-                                    fit=args.error_model_fit, burnin_steps=args.error_model_burnin * args.steps_per_epoch,
-                                    decay_steps=args.error_model_decay, fit_b=not args.error_model_fit_a_only,
-                                    learn_dof=args.error_model_learn_dof,
-                                    form=getattr(args, 'error_model_form', 'ev11'))
+                                    fixed=args.fix_error_model)
     elif args.studentt_dof is not None:
         likelihood = StudentTLikelihood(args.studentt_dof)
     else:
@@ -277,9 +205,6 @@ def build_model(args, facts, data=None, precision="float32"):
         kl_reflection_weights=args.kl_reflection_weights,
         reindexing_ops=reindexing_ops,
         standardize=standardize_inputs,
-        background=None if args.background == 'none' else args.background,
-        background_prior_width=args.background_prior_width,
-        background_sigma_column=args.background_sigma_column,
     )
 
     model.spec = {"args": dict(vars(args)), "facts": dict(facts)}
@@ -288,17 +213,9 @@ def build_model(args, facts, data=None, precision="float32"):
 
 def build_optimizer(args, model):
     """The optimizer `args` describe, over `model`'s trainable parameters."""
-    from abismal.training import cosine_decay, parameter_groups, piecewise_constant
+    from abismal.training import parameter_groups, piecewise_constant
 
-    # getattr: checkpoints saved before --lr-schedule existed rebuild their optimizer with the step schedule.
-    schedule = getattr(args, "lr_schedule", "step")
-    if args.learning_rate_final is None and schedule != "step":
-        raise ValueError(f"--lr-schedule {schedule} needs --learning-rate-final")
-    if args.learning_rate_final is not None and schedule == "cosine":
-        learning_rate = cosine_decay(
-            args.epochs * args.steps_per_epoch, args.learning_rate, args.learning_rate_final
-        )
-    elif args.learning_rate_final is not None:
+    if args.learning_rate_final is not None:
         # The TF version built this schedule and then handed the optimizer the
         # constant rate anyway, so --learning-rate-final did nothing.
         burnin = args.burnin
@@ -326,8 +243,6 @@ def build_optimizer(args, model):
         "clipnorm": args.clipnorm,
         "clipvalue": args.clip,
         "global_clipnorm": args.global_clipnorm,
-        # getattr: checkpoints saved before the flag existed rebuild their optimizer without it.
-        "per_entry_bias_correction": getattr(args, "per_reflection_bias_correction", False),
     }
     from abismal.optimizers.optimizer_dict import optimizer_dict
 

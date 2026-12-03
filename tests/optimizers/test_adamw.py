@@ -197,39 +197,24 @@ def test_learning_rate_schedule():
     assert np.array_equal(_np(var), moved)
 
 
-def test_cosine_decay_runs_from_initial_to_final_and_holds():
-    from abismal.training import cosine_decay
-    lr = cosine_decay(100, 1e-3, 1e-5)
-    assert lr(0) == pytest.approx(1e-3)
-    assert lr(50) == pytest.approx(0.5 * (1e-3 + 1e-5))
-    assert lr(100) == pytest.approx(1e-5) and lr(250) == pytest.approx(1e-5)
-    assert all(lr(s) > lr(s + 1) for s in range(100))
-    with pytest.raises(ValueError):
-        cosine_decay(0, 1e-3, 1e-5)
-
-
 def test_build_optimizer_picks_the_schedule():
     from types import SimpleNamespace
     from abismal.build import build_optimizer
     w = torch.nn.Parameter(torch.zeros(1))
     model = SimpleNamespace(parameter_groups=lambda: {"q": [], "scale": [w]})
     base = dict(learning_rate=1e-3, learning_rate_final=1e-4, burnin=10, epochs=2, steps_per_epoch=50,
-                lr_schedule='cosine', beta_1=0.9, beta_2=0.999, adam_epsilon=1e-8, clipnorm=None, clip=None,
-                global_clipnorm=None, optimizer='adam', weight_decay=None, per_reflection_bias_correction=False)
+                beta_1=0.9, beta_2=0.999, adam_epsilon=1e-8, clipnorm=None, clip=None,
+                global_clipnorm=None, optimizer='adam', weight_decay=None)
     build = lambda **kw: build_optimizer(SimpleNamespace(**{**base, **kw}), model)
-    # cosine over epochs x steps per epoch = 100 steps, ignoring --burnin
-    assert build().learning_rate(0) == pytest.approx(1e-3)
-    assert build().learning_rate(50) == pytest.approx(0.5 * (1e-3 + 1e-4))
-    assert build().learning_rate(100) == pytest.approx(1e-4)
-    step = build(lr_schedule='step').learning_rate
+    step = build().learning_rate
     assert step(10) == pytest.approx(1e-3) and step(11) == pytest.approx(1e-4)
-    with pytest.raises(ValueError):
-        build(learning_rate_final=None)
+    # No final rate: constant
+    assert build(learning_rate_final=None).learning_rate == pytest.approx(1e-3)
     # Without --burnin the step drops two thirds of the way through training
-    third = build(lr_schedule='step', burnin=None).learning_rate
+    third = build(burnin=None).learning_rate
     assert third(66) == pytest.approx(1e-3) and third(67) == pytest.approx(1e-4)
     # ... unless the training length is unknown (one pass per epoch), when it holds
-    assert build(lr_schedule='step', burnin=None, steps_per_epoch=0).learning_rate == pytest.approx(1e-3)
+    assert build(burnin=None, steps_per_epoch=0).learning_rate == pytest.approx(1e-3)
 
 
 def test_the_default_drops_to_1e4_at_step_20000():
@@ -237,7 +222,7 @@ def test_the_default_drops_to_1e4_at_step_20000():
     from abismal.build import build_optimizer
     from types import SimpleNamespace
     args = SimpleNamespace(**{a.dest: a.default for a in parser._actions if a.dest != "help"})
-    assert args.learning_rate_final == 1e-4 and args.burnin is None and args.lr_schedule == 'step'
+    assert args.learning_rate_final == 1e-4 and args.burnin is None
     w = torch.nn.Parameter(torch.zeros(1))
     model = SimpleNamespace(parameter_groups=lambda: {"q": [], "scale": [w]})
     lr = build_optimizer(args, model).learning_rate
@@ -259,39 +244,7 @@ def test_clipping_bounds_the_first_step(kwargs):
         assert torch.isclose(torch.linalg.vector_norm(clipped), torch.tensor(0.1))
 
 
-@pytest.mark.parametrize("cls", [Adam, AdaBelief])
-def test_per_entry_bias_correction_leaves_dense_groups_and_the_default_alone(cls):
-    rng = np.random.default_rng(0)
-    grads = rng.normal(size=(20, 3)).astype('float32')
-    out = []
-    for kwargs in ({}, {'per_entry_bias_correction': True}):
-        var = _var([0., 0., 0.])
-        opt = _opt(cls, var, lazy=False, **kwargs)
-        for g in grads:
-            _step(opt, var, g)
-        out.append(_np(var))
-    np.testing.assert_array_equal(out[0], out[1])
-
-
-def test_per_entry_bias_correction_makes_each_lazy_entry_follow_its_own_adam():
-    """Each entry should move exactly as torch's Adam would on that entry's own nonzero gradients."""
-    rng = np.random.default_rng(1)
-    grads = rng.normal(size=(200, 3)).astype('float32')
-    grads[rng.random(grads.shape) > np.array([1., 0.3, 0.02])] = 0.   # entry 2 is updated on ~2% of steps
-    var = _var([0., 0., 0.])
-    opt = _opt(Adam, var, lazy=True, per_entry_bias_correction=True, beta_1=0.9, beta_2=0.999, epsilon=1e-12)
-    for g in grads:
-        _step(opt, var, g)
-    for i in range(3):
-        ref = torch.nn.Parameter(torch.zeros(1))
-        torch_adam = torch.optim.Adam([ref], lr=LR, betas=(0.9, 0.999), eps=1e-12)
-        for g in grads[:, i][grads[:, i] != 0.]:
-            ref.grad = torch.tensor([g])
-            torch_adam.step()
-        np.testing.assert_allclose(_np(var)[i], ref.item(), rtol=1e-4, atol=1e-6)
-
-
-def test_without_per_entry_bias_correction_a_rare_entry_overshoots_adam():
+def test_the_global_step_count_lets_a_rare_lazy_entry_overshoot_adam():
     """The global count under-corrects a rarely updated entry: its early steps are larger than Adam's."""
     var = _var([0., 0.])
     opt = _opt(Adam, var, lazy=True, beta_1=0.9, beta_2=0.999, epsilon=1e-12)

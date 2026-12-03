@@ -37,8 +37,8 @@ def test_one_mate_of_each_pair_is_complete_but_not_anomalously():
 
 def test_unanomalous_asu_counts_each_reflection_once():
     import gemmi
-    from abismal.symmetry import ReciprocalASU, ReciprocalASUGraph
-    rac = ReciprocalASUGraph(ReciprocalASU(gemmi.UnitCell(34., 45., 98., 90., 90., 90.),
+    from abismal.symmetry import ReciprocalASU, ReciprocalASUCollection
+    rac = ReciprocalASUCollection(ReciprocalASU(gemmi.UnitCell(34., 45., 98., 90., 90., 90.),
                                            gemmi.SpaceGroup("P 21 21 21"), 4., anomalous=False))
     seen = torch.zeros(rac.asu_size, dtype=torch.bool)
     seen[::2] = True

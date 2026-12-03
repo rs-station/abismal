@@ -6,7 +6,7 @@ import torch
 
 from abismal.io.pipeline import ImageCache, BatchStream
 from abismal.optimizers import Adam
-from abismal.training import Trainer, EarlyStopping, parameter_groups, grad_rms
+from abismal.training import Trainer, parameter_groups, grad_rms
 from abismal.callbacks.base import Callback
 from model_helpers import build_small_model, synthetic_batch
 
@@ -89,16 +89,6 @@ def test_repeating_stream_keeps_one_iterator_and_counts_steps():
     trainer.train_step = counting
     trainer.fit(train, epochs=2, steps_per_epoch=7)
     assert len(steps) == 14
-
-
-def test_early_stopping_stops():
-    model = build_small_model()
-    train, test = _streams(model)
-    stopper = EarlyStopping(monitor='loss', patience=0, mode='max')
-    trainer = Trainer(model, Adam(parameter_groups(model), learning_rate=1e-2), callbacks=[stopper], verbose=0)
-    history = trainer.fit(train, epochs=10)
-    # A falling loss never "improves" in max mode, so it stops after epoch 2
-    assert len(history['loss']) == 2
 
 
 def test_nonfinite_gradients_are_zeroed():

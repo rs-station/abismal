@@ -71,13 +71,6 @@ args_and_kwargs = (
         },
     ),
     (
-        ("--batch-normalize",),
-        {
-            "help": "Use normalize the scale model inputs.",
-            "action": "store_true",
-        },
-    ),
-    (
         ("--no-gated",),
         {
             "help": "Use plain feed forward layers instead of the gated (GLU) ones, "
@@ -131,23 +124,6 @@ args_and_kwargs = (
         {
             "help": "A small constant for numerical stability.",
             "default": 1e-12,
-            "type": float,
-        },
-    ),
-    (
-        ("--ff-epsilon",),
-        {
-            "help": "Epsilon used by the feed forward layers' --pre-activation, when that "
-            "is a normalizer. Defaults to 0.0.",
-            "default": 0.0,
-            "type": float,
-        },
-    ),
-    (
-        ("--dropout",),
-        {
-            "help": "Apply dropout when pooling reflections. ",
-            "default": None,
             "type": float,
         },
     ),

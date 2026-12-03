@@ -138,39 +138,12 @@ def _calibrating_model():
     from abismal.likelihood import Ev11Likelihood
     torch.manual_seed(0)
     model = build_small_model()
-    model.likelihood = Ev11Likelihood(a=1., b=0.01, fit='online')
+    model.likelihood = Ev11Likelihood(a=1., b=0.01, degrees_of_freedom=32.)
     batch = synthetic_batch(model).map(torch.as_tensor)
     held = torch.zeros(len(batch.iobs), dtype=torch.bool)
     held[::4] = True
     keep = (~held).float()
     return model, batch._replace(context_weight=keep, loss_weight=keep), held
-
-
-def test_held_out_rows_fit_the_error_model_and_train_nothing_else():
-    model, batch, held = _calibrating_model()
-    state = {k: v.clone() for k, v in model.state_dict().items()}
-
-    def step(b):
-        model.load_state_dict(state)
-        torch.manual_seed(1)
-        with tracking.track() as t:
-            model(b, training=True)
-            loss = t.total_loss()
-        grads = torch.autograd.grad(loss, [p for p in model.parameters() if p.requires_grad], allow_unused=True)
-        return float(loss.detach()), grads, model.likelihood.theta.clone(), model.surrogate_posterior.seen.clone()
-
-    loss_a, grads_a, theta_a, seen_a = step(batch)
-    iobs = batch.iobs.clone()
-    iobs[held] *= 10.
-    loss_b, grads_b, theta_b, seen_b = step(batch._replace(iobs=iobs))
-    # the held-out intensities move a and b ...
-    assert not torch.allclose(theta_a, theta_b)
-    # ... and nothing else: the objective, its gradients and the reflections marked seen are unchanged
-    assert loss_a == pytest.approx(loss_b, rel=1e-5)
-    for ga, gb in zip(grads_a, grads_b):
-        if ga is not None:
-            assert torch.allclose(ga, gb, rtol=1e-4, atol=1e-6)
-    assert (seen_a == seen_b).all()
 
 
 def test_held_out_rows_are_not_marked_seen_or_counted():
@@ -189,46 +162,9 @@ def test_held_out_rows_are_not_marked_seen_or_counted():
     assert (model.kl_counts[list(only_held)] == 0).all()
 
 
-def test_spread_subtraction():
-    from abismal.likelihood import Ev11Likelihood
-    torch.manual_seed(0)
-    n, mc = 20000, 64
-    sig = torch.ones(n, 1)
-    truth = torch.full((n, 1), 10.)
-    iobs = truth + 2. * torch.randn(n, 1)                 # noise variance 4 = a·σ² with a = 4
-    # A calibrated posterior: its centre is off the truth by about its own spread (variance 9)
-    ipred = truth + 3. * torch.randn(n, 1) + 3. * torch.randn(n, mc)
-    valid = torch.ones(n, 1, dtype=torch.bool)
-    lik = Ev11Likelihood(a=1., b=1e-4, fit='online', fit_b=False)
-    for _ in range(3):
-        lik.online_update(ipred, iobs, sig, valid, subtract_spread=True)
-    assert float(lik.a) == pytest.approx(4., rel=0.1)
-    lik = Ev11Likelihood(a=1., b=1e-4, fit='online', fit_b=False)
-    for _ in range(3):
-        lik.online_update(ipred, iobs, sig, valid)
-    assert float(lik.a) > 8.
-
-
-def test_online_fit_ignores_non_finite_excluded_rows():
-    from abismal.likelihood import Ev11Likelihood
-    torch.manual_seed(0)
-    n = 1000
-    sig = torch.ones(n, 1)
-    iobs = 10. + 3. * torch.randn(n, 1)
-    ipred = torch.full((n, 8), 10.)
-    valid = torch.ones(n, 1, dtype=torch.bool)
-    ipred[:10] = float('nan')
-    valid[:10] = False
-    lik = Ev11Likelihood(a=1., b=1e-4, fit='online', fit_b=False)
-    lik.online_update(ipred, iobs, sig, valid, subtract_spread=True)
-    assert torch.isfinite(lik.xx).all() and torch.isfinite(lik.xy).all()
-    assert float(lik.a) == pytest.approx(9., rel=0.15)
-
-
 def _heldout_model():
     from abismal.likelihood import Ev11Likelihood
     model, batch, held = _calibrating_model()
-    model.likelihood = Ev11Likelihood(a=1., b=0.01, degrees_of_freedom=32., fit='heldout')
     return model, batch, held
 
 
@@ -280,21 +216,11 @@ def test_heldout_fit_recovers_the_noise_net_of_the_spread():
     iobs = truth + 2. * torch.randn(n, 1)                 # noise variance 4 = a·σ²
     ipred = truth + 3. * torch.randn(n, 1) + 3. * torch.randn(n, mc)
     valid = torch.ones(n, 1, dtype=torch.bool)
-    lik = Ev11Likelihood(a=1., b=1e-4, fit='heldout', fit_b=False)
+    lik = Ev11Likelihood(a=1., b=1e-4)
+    lik.log_b.requires_grad_(False)
     opt = torch.optim.Adam([lik.log_a], lr=0.05)
     for _ in range(300):
         opt.zero_grad()
         lik.heldout_loss(ipred, iobs, sig, valid).backward()
         opt.step()
     assert float(lik.a) == pytest.approx(4., rel=0.1)
-
-
-def test_heldout_fit_waits_out_the_burn_in():
-    from abismal.likelihood import Ev11Likelihood
-    lik = Ev11Likelihood(a=1., b=0.1, fit='heldout', burnin_steps=2)
-    ipred, iobs, sig = torch.randn(50, 4) + 5., torch.randn(50, 1) + 5., torch.ones(50, 1)
-    valid = torch.ones(50, 1, dtype=torch.bool)
-    for expect_zero in (True, True, False):
-        lik.zero_grad()
-        lik.heldout_loss(ipred, iobs, sig, valid).backward()
-        assert (lik.log_a.grad == 0).item() is expect_zero

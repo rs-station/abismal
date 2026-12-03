@@ -5,33 +5,6 @@ from abismal import tracking
 from abismal.distributions import FoldedNormal,Rice
 from abismal.layers.feed_forward import FeedForward, GLUFeedForward, linear, variance_scaling_
 
-def _normalize(x, axis, epsilon=1e-3):
-    out = (
-        x - x.mean(axis, keepdim=True)
-    ) / (
-        x.std(axis, keepdim=True, correction=0) + epsilon
-    )
-    return out
-
-def batch_normalize(x, epsilon=1e-3, weight=None):
-    """
-    Standardize the columns of `x` with moments over its rows, or over the rows with nonzero `weight`, applied to
-    every row either way.
-    """
-    if weight is None:
-        return _normalize(x, 0, epsilon)
-    w = weight[:, None]
-    n = w.sum()
-    mean = (w * x).sum(0, keepdim=True) / n
-    std = torch.sqrt((w * (x - mean).square()).sum(0, keepdim=True) / n)
-    return (x - mean) / (std + epsilon)
-
-def instance_normalize(x, epsilon=1e-3):
-    return _normalize(x, -2, epsilon)
-
-def layer_normalize(x, epsilon=1e-3):
-    return _normalize(x, -1, epsilon)
-
 def row_mean(x, weight=None):
     """The mean of `x`, whose last axis runs over reflections, over the rows with nonzero `weight` (all without)."""
     if weight is None:
@@ -214,14 +187,9 @@ class ImageScaler(torch.nn.Module):
             posterior_features=0,
             gated=False,
             output_bias=True,
-            dropout=None,
             random_seed=1234,
-            batch_normalize=True,
             metadata_noise_factor=0.1,
             precision="float32",
-            background_outputs=0,
-            prior_mode='fixed',
-            prior_detach=True,
         ):
         """
         This function has a lot of overrides, but comes with sensible defaults built in.
@@ -267,27 +235,12 @@ class ImageScaler(torch.nn.Module):
             Optionally use a gated architecture instead of a vanilla residual multilayer perceptron
         output_bias : bool (optional)
             Use bias in the output layer.
-        dropout : float (optional)
-            Use dropout when pooling reflections.
         random_seed : int (optional)
             Seeds the weight initialization.
         metadata_noise_factor : float (optional)
             The standard deviation of the Gaussian noise added to the metadata. This regularizes
             the model against overfitting on small data sets. The noise is only applied when
             `training` is True. The default is 0.1.
-        background_outputs : int (optional)
-            Extra outputs of the scale network for a background model (see VariationalMergingModel's `background`).
-            When nonzero, `forward` returns (scales, background parameters). The default, 0, adds none.
-        prior_mode : str (optional)
-            'fixed' (the default): the prior named by `prior_name`, the same for every observation.
-            'decoded': each observation's prior is LogNormal(μ, σ²), with μ and log σ decoded from the
-            leave-one-out pooled image representation (so from the rest of its image, never from itself), and a
-            LogNormal(0, 1) hyperprior on the decoded prior: KL(LogNormal(μ, σ²) || LogNormal(0, 1)), counted once
-            per observation, as the fixed prior counts. The decoder starts at μ = 0, σ = 1, where this is the fixed LogNormal(0, 1) prior.
-        prior_detach : bool (optional)
-            With prior_mode 'decoded', stop the gradient of the pooled representation before the prior decoder
-            (the default), so the KL fits the decoder to the posteriors but cannot shape the shared image
-            representation to make the prior agree with the posterior.
         precision : str (optional)
             'float32' (the default) or 'bfloat16'. With 'bfloat16' the networks
             run under autocast, which roughly halves their time and activation
@@ -313,15 +266,8 @@ class ImageScaler(torch.nn.Module):
         self.gated = gated
         self.output_bias = output_bias
         self.hidden_units = hidden_units
-        self.dropout = dropout
         self.random_seed = random_seed
-        self.batch_normalize = batch_normalize
         self.metadata_noise_factor = metadata_noise_factor
-        self.background_outputs = background_outputs
-        if prior_mode not in ('fixed', 'decoded'):
-            raise ValueError(f"prior_mode must be 'fixed' or 'decoded', not {prior_mode!r}")
-        self.prior_mode = prior_mode
-        self.prior_detach = prior_detach
         if precision not in ("float32", "bfloat16"):
             raise ValueError(f"precision must be 'float32' or 'bfloat16', not {precision!r}")
         self.precision = precision
@@ -369,21 +315,8 @@ class ImageScaler(torch.nn.Module):
                 self.scale_network = network()
 
             self.scale_outputs = 1 if self.posterior_name == 'delta' else 2
-            self.output_dense = linear(mlp_width, self.scale_outputs + background_outputs, output_bias, kernel_initializer)
+            self.output_dense = linear(mlp_width, self.scale_outputs, output_bias, kernel_initializer)
 
-            if prior_mode == 'decoded':
-                # Built after everything else, so the other weights initialize as they do without it.
-                self.prior_network = FF(
-                    mlp_width,
-                    hidden_units=self.hidden_units,
-                    activation=self.activation,
-                    kernel_initializer=kernel_initializer,
-                    use_bias=False,
-                    pre_activation=pre_activation,
-                    epsilon=ffepsilon,
-                )
-                # (μ, log σ), zero at the start: LogNormal(0, 1), the fixed prior.
-                self.prior_dense = linear(mlp_width, 2, True, "zeros")
 
     def _autocast(self, like):
         return torch.autocast(
@@ -428,41 +361,6 @@ class ImageScaler(torch.nn.Module):
         den = (counts[image_id] - w).clamp_min(1.)
         return num / den[:, None]
 
-    def decoded_prior(self, pooled):
-        """
-        The (μ, σ) of each observation's LogNormal prior, decoded from its leave-one-out pooled image
-        representation `pooled`, shape (reflections, d_model); each has shape (reflections,).
-        """
-        if self.prior_detach:
-            pooled = pooled.detach()
-        with self._autocast(pooled):
-            out = self.prior_dense(self.prior_network(pooled))
-        mu, log_sigma = out.float().unbind(-1)
-        return mu, torch.exp(log_sigma)
-
-    def _decoded_prior_kl(self, q, z, pooled, weight=None):
-        """
-        The scale KL with a decoded prior, per observation like the fixed one's: the Monte Carlo
-        KL(q || LogNormal(μ, σ²)) plus the hyperprior's KL(LogNormal(μ, σ²) || LogNormal(0, 1)) =
-        (μ² + σ² - 1 - ln σ²) / 2, both averaged over observations. Counting the hyperprior per observation
-        rather than per image keeps the decoded σ from shrinking to the posteriors' leftover spread, which
-        over-tightened the prior and cost anomalous signal (HEWL), and shrinks μ toward 0.
-        """
-        mu, sigma = self.decoded_prior(pooled)
-        shape = q.batch_shape
-        p = td.LogNormal(mu.reshape(shape), sigma.reshape(shape))
-        kl_obs = row_mean(kl_divergence(q, p, z, self.epsilon), weight)
-
-        kl_hyper = row_mean(0.5 * (mu.square() + sigma.square() - 1.) - torch.log(sigma), weight)
-        kl = kl_obs + kl_hyper
-
-        tracking.add_metric(kl_obs.detach(), name='KL_Σobs')
-        tracking.add_metric(kl_hyper.detach(), name='KL_Σhyper')
-        tracking.add_metric(mu.detach().mean(), name='Σprior_μ')
-        tracking.add_metric(mu.detach().std(correction=0), name='Σprior_μsd')
-        tracking.add_metric(sigma.detach().mean(), name='Σprior_σ')
-        return kl
-
     def forward(self, inputs, mc_samples=32, training=None, features=None):
         """
         Parameters
@@ -504,9 +402,6 @@ class ImageScaler(torch.nn.Module):
             image.append(features.to(metadata.dtype))
 
         image = torch.cat(image, dim=-1)
-        if self.batch_normalize:
-            image = batch_normalize(image, weight=context)
-
         # The scale branch sees the (normalized) metadata columns only.
         scale = image[..., :self.metadata_length]
 
@@ -522,22 +417,14 @@ class ImageScaler(torch.nn.Module):
             q_latent = self.scale_network(scale_in)
             q_params = self.output_dense(q_latent)
         q_params = q_params.float()
-        background = None
-        if self.background_outputs:
-            q_params, background = q_params[..., :self.scale_outputs], q_params[..., self.scale_outputs:]
 
         q = self.distribution_function(q_params)
 
         z = q.rsample((mc_samples,))
 
         if not self.posterior_name.lower() == 'delta' and self.kl_weight > 0.:
-            if self.prior_mode == 'decoded':
-                # Only the rows the likelihood trains on: a held-out row's scale has no data term to balance it.
-                kl_div = self._decoded_prior_kl(q, z, image, loss_weight)
-            else:
-                p = self.prior_dict[self.prior_name]()
-                kl_div = kl_divergence(q, p, z, self.epsilon)
-                kl_div = row_mean(kl_div, loss_weight)
+            p = self.prior_dict[self.prior_name]()
+            kl_div = row_mean(kl_divergence(q, p, z, self.epsilon), loss_weight)
             tracking.add_loss(self.kl_weight * kl_div)
             tracking.add_metric(kl_div, name='KL_Σ')
 
@@ -545,6 +432,4 @@ class ImageScaler(torch.nn.Module):
 
         tracking.add_metric(z.mean(), name='Σ_mean')
         tracking.add_metric(z.std(correction=0), name='Σ_std')
-        if self.background_outputs:
-            return z, background
         return z

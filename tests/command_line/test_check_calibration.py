@@ -18,7 +18,7 @@ def _ev11_data(n=20000, samples=8, seed=0, a=1.5, b=0.2, nu=8., offset=(0., 0.))
     p = torch.rand(n, 1, generator=g, dtype=torch.float64) * 3.
     ipred = p * torch.exp(0.05 * torch.randn(n, samples, generator=g, dtype=torch.float64))
     sig = 0.05 + 0.2 * torch.rand(n, 1, generator=g, dtype=torch.float64)
-    L = Ev11Likelihood(a=a, b=b, degrees_of_freedom=nu, fit='heldout')
+    L = Ev11Likelihood(a=a, b=b, degrees_of_freedom=nu)
     L.double()
     loc = ipred.mean(-1) + (offset[0] + offset[1] * sig.reshape(-1))
     scale = torch.sqrt(L.variance(ipred, sig).detach().reshape(-1) + ipred.var(-1, correction=1))

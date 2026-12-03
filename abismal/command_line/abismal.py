@@ -26,7 +26,7 @@ def main(args=None):
         WeightSaver,
         StandardizationFreezer,
     )
-    from abismal.training import Trainer, EarlyStopping
+    from abismal.training import Trainer
     from abismal.saving import load_weights
     import logging
     from os.path import exists
@@ -74,15 +74,6 @@ def main(args=None):
         weight_saver,
         freezer,
     ]
-    if parser.early_stopping_patience is not None:
-        monitor = parser.early_stopping_criterion
-        mode = 'min'
-        if 'CC' in monitor:
-            mode = 'max'
-        if 'KL' in monitor:
-            mode = 'max'
-        early_stopping = EarlyStopping(monitor=monitor, patience=parser.early_stopping_patience, mode=mode)
-        callbacks.append(early_stopping)
 
     if parser.torchref_pdb is not None:
         # The worker imports torchref in a detached subprocess whose stderr is a

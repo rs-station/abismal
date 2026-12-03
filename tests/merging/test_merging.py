@@ -117,7 +117,7 @@ def _three_reflections(model):
     return torch.zeros(len(hkl), 1, dtype=torch.long), hkl
 
 
-@pytest.mark.parametrize('mode, expected', [('standardized', [12. / 7., 6. / 7., 3. / 7.]), ('exact', [1., .5, .25])])
+@pytest.mark.parametrize('mode, expected', [('exact', [1., .5, .25])])
 def test_kl_reflection_weights_are_inverse_counts(mode, expected):
     model = build_small_model(kl_reflection_weights=mode)
     asu, hkl = _three_reflections(model)

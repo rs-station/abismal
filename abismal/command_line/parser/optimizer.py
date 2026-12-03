@@ -31,22 +31,10 @@ args_and_kwargs=(
         (
             "--learning-rate-final",
         ),{
-            "help": "The learning rate after the drop (see --burnin and --lr-schedule), with default 1e-4. "
+            "help": "The learning rate after the drop (see --burnin), with default 1e-4. "
                     "Pass the same value as --learning-rate to keep the rate constant.",
             "default": 1e-4,
             "type": float,
-        }
-    ),
-
-    (
-        (
-            "--lr-schedule",
-        ),{
-            "help": "How the learning rate goes from --learning-rate to --learning-rate-final (which this needs): "
-                    "'step' (the default) drops it all at once after --burnin steps; 'cosine' lowers it along half "
-                    "a cosine over all of training (epochs x steps per epoch) and ignores --burnin.",
-            "default": "step",
-            "choices": ("step", "cosine"),
         }
     ),
 
@@ -77,18 +65,6 @@ args_and_kwargs=(
             "help": "A small constant for numerical stability with default 1e-9.",
             "default": 1e-7,
             "type": float
-        }
-    ),
-
-    (
-        (
-            "--per-reflection-bias-correction",
-        ),{
-            "help": "Bias-correct each surrogate posterior parameter by its own number of (lazy) updates rather than "
-                    "the global step count, so a rarely observed reflection takes Adam-sized steps from its first "
-                    "observation instead of steps several times larger while its second moment warms up.",
-            "action": "store_true",
-            "default": False,
         }
     ),
 

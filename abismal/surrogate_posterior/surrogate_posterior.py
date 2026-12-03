@@ -53,12 +53,11 @@ class PosteriorBase(torch.nn.Module):
     # optimizer updates all of them lazily -- see abismal.optimizers.
     lazy = True
 
-    def __init__(self, rac, epsilon=1e-12, independent=True, **kwargs):
+    def __init__(self, rac, epsilon=1e-12, **kwargs):
         """
         rac : ReciprocalASUCollection
         """
         super().__init__()
-        self.independent = independent
         self.epsilon = epsilon
         self.rac = rac
         self.register_buffer('seen', torch.zeros(self.rac.asu_size, dtype=torch.bool))
@@ -110,12 +109,6 @@ class PosteriorBase(torch.nn.Module):
         except NotImplementedError:
             q_z = q.log_prob(samples)
             p_z = p.log_prob(samples)
-            if not self.independent:
-                #it is okay to expand the dimensions to enable combining
-                #a multivariate posterior and univariate prior
-                if q_z.dim() < p_z.dim():
-                    q_z = q_z[..., None]
-
             kl_div = q_z - p_z
             kl_div = kl_div.mean(0)
 
