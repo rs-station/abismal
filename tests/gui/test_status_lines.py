@@ -15,8 +15,6 @@ def test_the_stage_follows_the_worker_log(tmp_path):
     assert _refinement_stage(d) == "starting"
     _worker_log(d, "Loaded 2306 atoms\nBuilding restraints...\n")
     assert _refinement_stage(d) == "setting up"
-    _worker_log(d, "fitting SIMU deviatoric sigma over [1.0, 0.5]\n    sigma=1      Rwork=0.12 Rfree=0.15\n")
-    assert _refinement_stage(d) == "fitting the ADP restraint weight"
     _worker_log(d, "  rigid-body d_min=6.00 (lbfgs, iters=30): Rwork=0.27 Rfree=0.24\n")
     assert _refinement_stage(d) == "rigid-body refinement"
     _worker_log(d, "Cycle  2/5: Rwork=0.1395  Rfree=0.1464  [simu]\n")

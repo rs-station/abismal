@@ -58,32 +58,25 @@ RESET_B = 20.0
 # Number of scaling + ADP-refinement macrocycles.
 MACRO_CYCLES = 5
 
-# Candidate values for SIMU's deviatoric sigma when --adp-aniso-sigma is "auto".
+# SIMU's deviatoric (anisotropy) sigma, for models refined with anisotropic ADPs.
 #
-# Going isotropic -> anisotropic adds 5,560 parameters and *every one of them is
-# deviatoric*; the 1,210 magnitude parameters are unchanged. So the dial that
-# matters is the one on tensor shape, not the `adp` group weight -- that weight
-# scales the magnitude and anisotropy channels together, and turning it up to
-# reach the under-restrained tensors also clamps B magnitudes that were already
-# fine. Measured on hewl 2026-08-14, targeting anisotropy directly is better on
-# both axes at once:
+# Going isotropic -> anisotropic adds parameters that are *all* deviatoric, so
+# this is the dial that regularizes them; the `adp` group weight scales the
+# magnitude channel too and clamps B magnitudes that were already fine.
+# Measured on TorchRef 0.8.1 (2026-12-03), 5 macrocycles, epoch-30 merges of
+# three seeds on hewl, cxidb 61 and 62 plus the hewl Aimless/DIALS merges,
+# 0.2 against torchref's default 1.0:
 #
-#     group weight 0.05 :  Rfree 0.1468, work/free gap +0.0178
-#     simu_sigma_aniso 0.2: Rfree 0.1462, work/free gap +0.0092
+#     Rfree             within +-0.001 on all three
+#     work/free gap     hewl +0.022 -> +0.005, cx61 +0.025 -> +0.014,
+#                       cx62 +0.021 -> +0.011
+#     outer-shell Rfree hewl -0.007, cx61 -0.004, cx62 -0.017
+#     anomalous signal  hewl S peak -0.2 sigma, CCanom -0.014; SeMet within noise
 #
-# 0.2 was the Rfree optimum on all three test datasets. Tightening to 0.1 halves
-# the remaining gap again for ~0.002 in Rfree, if a tighter gap is worth that.
-ADP_ANISO_SIGMA_LADDER = (1.0, 0.5, 0.2, 0.1)
-
-# Macrocycles per trial during the search. Two reproduces the ranking that five
-# gives, at ~40% of the cost.
-ADP_SEARCH_CYCLES = 2
-
-# Tolerance for the one-standard-error rule below. Measured by paired bootstrap
-# on hewl (resample the free set, recompute both Rfree values on the *same*
-# reflections): sigma = 0.0008 on the difference between two ladder rungs.
-# Rounded up to 0.001.
-ADP_SEARCH_RFREE_SE = 0.001
+# The sigma is fixed rather than fitted per epoch: a fit that lands on a
+# different value for two runs moves the gap and outer shell by far more than
+# seed noise, which hides the merge differences we compare refinements for.
+ADP_ANISO_SIGMA = 0.2
 
 # LBFGS max_iter per resolution cutoff during rigid-body refinement.
 #
@@ -268,91 +261,6 @@ def resolve_adp_mode(adp_mode, pdb_path):
     return mode
 
 
-def search_aniso_sigma(build_refinement, has_fixed_free_set=True,
-                       ladder=ADP_ANISO_SIGMA_LADDER):
-    """Fit SIMU's deviatoric sigma by cross-validation on Rfree.
-
-    Refines at each candidate sigma and keeps the one with the lowest Rfree --
-    the same criterion phenix's own weight optimisation uses. See
-    ADP_ANISO_SIGMA_LADDER for why this dial rather than the `adp` group weight.
-
-    Rfree is what is being predicted, so it is what to select on. A work/free
-    gap of ~0.009 survives at the optimum: that is the honest residual of 6,770
-    parameters against ~650 free reflections, and closing it further costs Rfree.
-
-    Refit every epoch against that epoch's own merged data, deliberately. An
-    earlier version fitted once and cached: on hewl that fitted at epoch 1, when
-    abismal has not converged, merging error dominates and the whole ladder sits
-    within 0.0015 in Rfree -- no signal, so the argmin was noise. It picked 0.5
-    and froze it, and by epoch 8 that was far too loose (gap +0.019 against
-    +0.010 for a refit). The data improves every epoch, so the fit has to track
-    it.
-    """
-    import torch
-
-    print(
-        f"fitting SIMU deviatoric sigma over {list(ladder)} "
-        f"({ADP_SEARCH_CYCLES} macrocycles per trial)...",
-        flush=True,
-    )
-    if not has_fixed_free_set:
-        # ADP_SEARCH_RFREE_SE was calibrated by a PAIRED bootstrap -- both rungs
-        # scored on the same reflections. Without a supplied R-free set torchref
-        # draws a fresh random one per trial (seed=None), so the rungs are not
-        # comparable at that tolerance and the selection is largely noise.
-        print(
-            "    WARNING: no fixed R-free set, so every rung is scored against "
-            "a different random one. The 1-SE tolerance assumes a paired "
-            "comparison; pass --r-free-mtz for this fit to mean anything.",
-            flush=True,
-        )
-    results = []
-    for w in ladder:
-        ref = build_refinement(w)
-        reset_b_factors(ref, torch)
-        ref.get_scales()
-        # The trial is only meaningful if it actually ran at sigma=w. Without
-        # this the ladder can silently collapse to N identical runs at the
-        # default and still report a confident fitted value.
-        spec = adp_restraint_spec("anisotropic", w)
-        for _ in range(ADP_SEARCH_CYCLES):
-            apply_adp_restraints(ref, spec, f"sigma={w:g} trial")
-            ref.refine_scaler()
-            ref.refine_adp()
-        rw, rf = ref.get_rfactor()
-        results.append((rf, w, rw))
-        print(f"    sigma={w:<6g} Rwork={rw:.4f} Rfree={rf:.4f} gap={rf-rw:+.4f}", flush=True)
-
-    # One-standard-error rule: of the rungs whose Rfree is statistically
-    # indistinguishable from the best, take the most restrained (smallest
-    # sigma). Selecting on the raw argmin does not work here -- a paired
-    # bootstrap on hewl puts the difference between neighbouring rungs at ~0.4
-    # sigma, with 64% of resamples favouring the winner, so the argmin is mostly
-    # noise. The work/free gap, by contrast, varies monotonically and far
-    # outside noise across the same ladder (0.026 -> 0.004), so breaking ties
-    # toward more restraint is both statistically standard and the thing that
-    # actually controls overfitting. At epoch 1 on hewl the raw argmin picked
-    # 0.5 and left a +0.019 gap; this rule picks 0.2 from the same numbers.
-    rf_best = min(r[0] for r in results)
-    tied = [r for r in results if r[0] <= rf_best + ADP_SEARCH_RFREE_SE]
-    rf, best, rw = min(tied, key=lambda r: r[1])
-
-    note = "" if best == min(r[1] for r in results if r[0] == rf_best) else \
-        f", 1-SE rule over {len(tied)} tied rung(s)"
-    print(
-        f"adp aniso sigma fitted: {best:g} "
-        f"(Rfree={rf:.4f}, gap={rf-rw:+.4f}{note})",
-        flush=True,
-    )
-    if best == ladder[-1]:
-        print(
-            f"    NOTE: the most restrained rung won, so the true optimum may "
-            f"lie below sigma={ladder[-1]:g}.",
-            flush=True,
-        )
-    return best
-
-
 def adp_restraint_spec(adp_mode, aniso_sigma):
     """The ADP restraint parameters this worker owns, as {component: {attr: value}}.
 
@@ -511,8 +419,7 @@ def reset_b_factors(ref, torch):
     untouched on every anisotropic atom, which on hewl is 1112 of 1210: 92% of
     the model kept its published ADPs while the log claimed a flat start.
 
-    That defeats the point of the reset (RESET_B), and it silently biased
-    `search_aniso_sigma`, whose trials all began from the deposited tensors.
+    That defeats the point of the reset (RESET_B).
     Both channels are reset here, the U tensor to the isotropic equivalent
     ``B/(8 pi^2)`` on the diagonal and zero off it.
     """
@@ -1054,7 +961,7 @@ def write_model(ref, out_dir, macro_cycles, rigid_body, refine_xyz, adp_mode):
 
 def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
         z_score_cutoff=Z_SCORE_CUTOFF, r_free_mtz=None, r_free_value=None,
-        wavelength=None, adp_mode="auto", adp_aniso_sigma="auto",
+        wavelength=None, adp_mode="auto", adp_aniso_sigma=ADP_ANISO_SIGMA,
         rigid_body=True, rigid_body_iter=RIGID_BODY_ITER, refine_xyz=False):
     import torch
     from torchref import LBFGSRefinement
@@ -1108,12 +1015,10 @@ def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
 
     if adp_mode != "anisotropic":
         sigma = None
-        print("isotropic ADPs: no anisotropy restraint to fit", flush=True)
-    elif adp_aniso_sigma == "auto":
-        sigma = search_aniso_sigma(build, r_free_mtz is not None)
+        print("isotropic ADPs: no anisotropy restraint", flush=True)
     else:
         sigma = float(adp_aniso_sigma)
-        print(f"adp aniso sigma: {sigma:g} (fixed)", flush=True)
+        print(f"adp aniso sigma: {sigma:g}", flush=True)
 
     ref = build(sigma)
 
@@ -1150,10 +1055,7 @@ def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
     spec = adp_restraint_spec(adp_mode, sigma)
 
     # Rigid body first, on the flat-B model, so the macrocycles refine ADPs
-    # against a model that is already in register. Deliberately not run inside
-    # search_aniso_sigma's trials: the search ranks *restraint* sigmas, that
-    # ranking is unaffected by a sub-Angstrom global shift, and paying for it
-    # per rung would multiply the search cost by the ladder length.
+    # against a model that is already in register.
     if rigid_body:
         run_rigid_body(ref, spec, rigid_body_iter)
 
@@ -1263,12 +1165,11 @@ def main(argv=None):
     )
     p.add_argument(
         "--adp-aniso-sigma",
-        default="auto",
+        type=float,
+        default=ADP_ANISO_SIGMA,
         help="Sigma on SIMU's deviatoric (anisotropy) channel, the dial that "
-             "regularizes tensor shape. 'auto' (default) fits it by minimising "
-             "Rfree over a coarse ladder, refit each epoch against that "
-             "epoch's own data; or give a number to pin it. Isotropic runs "
-             "ignore it.",
+             f"regularizes tensor shape (default {ADP_ANISO_SIGMA:g}). "
+             "Isotropic runs ignore it.",
     )
     p.add_argument(
         "--no-rigid-body",

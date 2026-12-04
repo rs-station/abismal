@@ -73,7 +73,7 @@ def test_every_option_reaches_the_worker(tmp_path, spawned):
     rfree.write_text("")
     runner = _runner(
         tmp_path, r_free_mtz=str(rfree), r_free_value=1, wavelength=1.54,
-        adp_mode="anisotropic", adp_aniso_sigma="0.2", macro_cycles=7,
+        adp_mode="anisotropic", adp_aniso_sigma=0.5, macro_cycles=7,
         z_score_cutoff=4.5, rigid_body_iter=100,
     )
     runner.run_torchref(0)
@@ -82,7 +82,7 @@ def test_every_option_reaches_the_worker(tmp_path, spawned):
     assert _argv_value(argv, "--r-free-value") == "1"
     assert _argv_value(argv, "--wavelength") == "1.54"
     assert _argv_value(argv, "--adp-mode") == "anisotropic"
-    assert _argv_value(argv, "--adp-aniso-sigma") == "0.2"
+    assert _argv_value(argv, "--adp-aniso-sigma") == "0.5"
     assert _argv_value(argv, "--macro-cycles") == "7"
     assert _argv_value(argv, "--z-score-cutoff") == "4.5"
     assert _argv_value(argv, "--rigid-body-iter") == "100"

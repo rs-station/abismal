@@ -168,8 +168,6 @@ def _refinement_stage(result_dir):
         cycle = _CYCLE_RE.match(line)
         if cycle:
             stage = f'macrocycle {cycle.group(1)}/{cycle.group(2)} (R<sub>free</sub> {cycle.group(3)})'
-        elif 'fitting SIMU' in line or line.lstrip().startswith('sigma='):
-            stage = 'fitting the ADP restraint weight'
         elif 'rigid-body' in line or line.startswith('Rigid body'):
             stage = 'rigid-body refinement'
         elif 'anomalous peaks' in line or line.startswith('peak_local_max'):

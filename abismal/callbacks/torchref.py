@@ -36,7 +36,7 @@ class TorchRefRunner(Callback):
                  macro_cycles: int = 5, z_score_cutoff: float = 5.,
                  r_free_mtz: str = None, r_free_value: int = None,
                  wavelength: float = None, adp_mode: str = 'auto',
-                 adp_aniso_sigma: str = 'auto', rigid_body: bool = True,
+                 adp_aniso_sigma: float = 0.2, rigid_body: bool = True,
                  rigid_body_iter: int = 30, allow_overlap: bool = False,
                  num_cpus: int = 2, refine_xyz: bool = False,
                  num_asus: int = 1, all_pairs: bool = False,
