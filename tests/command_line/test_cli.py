@@ -44,8 +44,6 @@ def _run_abismal(flags, files, additional_asserts=()):
         flags = ' ' + ' '.join(flags) + ' ' 
         args = flags + f' -o ./ '
         args += ' '.join(files)
-        for file in files:
-            args += f' {file} '
         abismal_main(args.split())
 
         assert exists('asu_0_epoch_1.mtz')
@@ -187,6 +185,7 @@ def test_separate(conventional_mtz):
     additional_asserts = (
         lambda : exists('asu_1_epoch_1.mtz'),
         lambda : exists('asu_2_epoch_1.mtz'),
+        lambda : not exists('asu_3_epoch_1.mtz'),
     )
     run_abismal(
         flags,
