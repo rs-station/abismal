@@ -89,26 +89,36 @@ def test_every_option_reaches_the_worker(tmp_path, spawned):
     assert _argv_value(argv, "--r-free-mtz").endswith("rfree.mtz")
 
 
-def test_refine_xyz_flag_only_when_asked(tmp_path, spawned):
+def test_coordinates_are_refined_unless_fixed(tmp_path, spawned):
+    """Coordinate refinement is the worker's default; the runner only says when to keep them fixed."""
     _runner(tmp_path).run_torchref(0)
-    assert "--refine-xyz" not in spawned[-1][0]
-    _runner(tmp_path, refine_xyz=True).run_torchref(1)
-    assert "--refine-xyz" in spawned[-1][0]
+    assert "--fixed-xyz" not in spawned[-1][0]
+    _runner(tmp_path, refine_xyz=False).run_torchref(1)
+    assert "--fixed-xyz" in spawned[-1][0]
 
 
-def test_the_cli_passes_torchref_refine_xyz():
+def test_the_cli_fixes_xyz_only_when_asked():
     from abismal.command_line.parser import parser
     base = ["-o", "x", "-d", "4", "in.mtz"]
-    assert parser.parse_args(base).torchref_refine_xyz is False
-    assert parser.parse_args(base + ["--torchref-refine-xyz"]).torchref_refine_xyz is True
+    assert parser.parse_args(base).torchref_fixed_xyz is False
+    assert parser.parse_args(base + ["--torchref-fixed-xyz"]).torchref_fixed_xyz is True
+    # The old opt-in is still accepted, so older commands run; it changes nothing.
+    assert parser.parse_args(base + ["--torchref-refine-xyz"]).torchref_fixed_xyz is False
 
 
 def test_rigid_body_flag_only_when_disabled(tmp_path, spawned):
-    _runner(tmp_path, rigid_body=True).run_torchref(0)
+    _runner(tmp_path).run_torchref(0)
     assert "--no-rigid-body" not in spawned[0][0]
 
     _runner(tmp_path, rigid_body=False).run_torchref(0)
     assert "--no-rigid-body" in spawned[1][0]
+
+
+def test_the_cli_skips_rigid_body_only_when_asked():
+    from abismal.command_line.parser import parser
+    base = ["-o", "x", "-d", "4", "in.mtz"]
+    assert parser.parse_args(base).torchref_no_rigid_body is False
+    assert parser.parse_args(base + ["--torchref-no-rigid-body"]).torchref_no_rigid_body is True
 
 
 def test_zero_wavelength_is_forwarded(tmp_path, spawned):

@@ -38,7 +38,7 @@ class TorchRefRunner(Callback):
                  wavelength: float = None, adp_mode: str = 'auto',
                  adp_aniso_sigma: float = 0.2, rigid_body: bool = True,
                  rigid_body_iter: int = 30, allow_overlap: bool = False,
-                 num_cpus: int = 2, refine_xyz: bool = False,
+                 num_cpus: int = 2, refine_xyz: bool = True,
                  num_asus: int = 1, all_pairs: bool = False,
                  *args, **kwargs):
         self.output_prefix = output_prefix
@@ -237,8 +237,8 @@ class TorchRefRunner(Callback):
                     "--rigid-body-iter", str(self.rigid_body_iter)]
         if not self.rigid_body:
             command += ["--no-rigid-body"]
-        if self.refine_xyz:
-            command += ["--refine-xyz"]
+        if not self.refine_xyz:
+            command += ["--fixed-xyz"]
 
         stderr = join(result_dir, "stderr.txt")
         stdout = join(result_dir, "stdout.txt")

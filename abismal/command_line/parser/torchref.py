@@ -1,6 +1,7 @@
 title = "torchref"
 description = "Arguments for running torchref refinement periodically during optimization."
 
+import argparse
 from pathlib import Path
 from abismal.command_line.parser.custom_types import list_of_paths
 
@@ -131,11 +132,9 @@ args_and_kwargs = (
         (
             "--torchref-no-rigid-body",
         ), {
-            "help": "Skip the per-chain rigid-body step torchref runs before "
-                    "the ADP macrocycles. It is on by default: six parameters "
-                    "per chain against tens of thousands of reflections cannot "
-                    "overfit, and it improves both Rwork and Rfree whenever the "
-                    "starting model is not already in register with the data.",
+            "help": "Skip the per-chain rigid-body step torchref runs before the macrocycles. It is on by default: "
+                    "six parameters per chain cannot overfit, and a model from another crystal form needs it even "
+                    "after abismal moves the model into the merged data's cell.",
             "action": "store_true",
         }
     ),
@@ -155,13 +154,23 @@ args_and_kwargs = (
 
     (
         (
+            "--torchref-fixed-xyz",
+        ), {
+            "action": "store_true",
+            "default": False,
+            "help": "Keep the model's coordinates fixed in the torchref refinements, refining only scale and "
+                    "B-factors. Coordinates are refined by default, which a model from another crystal or data set "
+                    "needs; fix them only for a model already refined against these very data.",
+        }
+    ),
+
+    (
+        (
             "--torchref-refine-xyz",
         ), {
             "action": "store_true",
             "default": False,
-            "help": "Also refine atomic coordinates in each torchref macrocycle (off by default). Use it when the "
-                    "model comes from a different crystal form, whose atoms need to move to fit these data; a model "
-                    "refined against these crystals already fits, and moving it only overfits.",
+            "help": argparse.SUPPRESS,  # coordinate refinement is now the default; kept so older commands run
         }
     ),
 

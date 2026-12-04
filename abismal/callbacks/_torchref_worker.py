@@ -8,10 +8,12 @@ and its own imports. Being a separate process at all is what matters most: a
 crash in refinement cannot take training down, and refinement stays off the
 GPU training is using.
 
-Basic refinement workflow: reset every atomic B-factor to a flat value, then run
-ADP (B-factor) refinement against the merged structure factors. Anomalous vs
-non-anomalous is auto-detected from the MTZ columns. Heavier refinement
-protocols are intended to be supplied later via a user-provided Python script.
+Refinement protocol (see `run`): the starting model is moved into the merged data's
+own cell (see `place_model`), then refined for MACRO_CYCLES cycles of scaling,
+coordinates and B-factors, with riding hydrogens and a geometry weight of
+GEOMETRY_WEIGHT. The B-factor model, isotropic or anisotropic, is chosen from the
+number of work reflections per refined parameter (see `choose_adp_mode`).
+Anomalous vs non-anomalous is auto-detected from the MTZ columns.
 
 Anomalous data is passed through as F(+)/F(-) so torchref refines against both
 Friedel mates. It then writes ANOM/PANOM difference map coefficients itself, and
@@ -41,22 +43,25 @@ import numpy as np
 _here = str(Path(__file__).resolve().parent)
 sys.path[:] = [p for p in sys.path if p not in ("", _here)]
 
-# Flat starting B-factor (A^2) every atom is reset to before ADP refinement, so
-# the reference model's already-refined B-factors cannot flatter the R-factors.
-#
-# A flat reset used to be actively harmful: torchref <=0.5.2 regularised ADPs
-# with a log-normal KL (`Model.adp_kl_divergence_loss`) containing
-# -log(std(log B)), so giving every atom the same B drove std(log B) to zero and
-# the term to +inf. On hewl that meant KL = 12.45 against 1.05 for the PDB's own
-# B-factors, ~125 "non-finite loss" warnings per run, and ADP refinement that
-# could not move. torchref 0.6.x replaced that restraint with an inverse-gamma
-# NLL (`adp_sigd_math`) which is finite for a perfectly uniform B distribution,
-# so the flat reset is fine again -- verified 2026-08-14 on 0.6.3: 2 warnings
-# per run and Rwork 0.2624 -> 0.1674 in two macrocycles. Keep torchref >=0.6.x.
-RESET_B = 20.0
-
-# Number of scaling + ADP-refinement macrocycles.
+# Number of scaling + coordinate + ADP-refinement macrocycles.
 MACRO_CYCLES = 5
+
+# TorchRef's geometry group weight (its own default is 0.2; the X-ray term is 1.0). Both terms are summed negative
+# log-likelihoods, so 0.2 loosens every geometry restraint by about sqrt(5). Measured with coordinate refinement on
+# TorchRef 0.8.1 (2026-12-04): at 0.2 the high-resolution benchmarks (hewl, cxidb 61, 62, 81) refine to bond rmsd
+# 0.013-0.023 A and angle rmsd 2.0-2.5 deg; at 1.0, 0.007-0.011 A and 1.4-1.7 deg, with R_free the same or better
+# (hewl -0.003, cxidb 81 -0.0024) and the work/free gap smaller (cxidb 81 0.043 -> 0.033; the Tarhan ALDH1B1 data at
+# 2.7 A, 0.045 -> 0.029, with R_free within 0.002). The best weight depends on resolution, which is TorchRef's to
+# choose per dataset eventually; 1.0 was never worse on the gap.
+GEOMETRY_WEIGHT = 1.0
+
+# Anisotropic B-factors only when there are at least this many work reflections per refined parameter, counting the
+# coordinates: 9 per anisotropic atom (6 U + 3 xyz), 4 per isotropic one; riding hydrogens add none. PDB-REDO's
+# working ratio, and TorchRef's default for sizing its ADP fields. Every benchmark and the Tarhan data fall below
+# it (hewl 1.1, cxidb 61 2.2, cxidb 62 2.8 even for the anisotropic count), and there isotropic B is what keeps the
+# work/free gap small: refining hewl from an independent isomorphous model (5L9J), anisotropic B gave a gap of 0.041
+# against 0.020 isotropic, and isotropic gave the better outer shell and anomalous CC.
+ADP_ANISO_MIN_REFLECTIONS_PER_PARAMETER = 7.0
 
 # SIMU's deviatoric (anisotropy) sigma, for models refined with anisotropic ADPs.
 #
@@ -100,10 +105,13 @@ RIGID_BODY_ITER = 30
 
 # Shift (A, rmsd) above which a rigid-body step counts as a large correction.
 #
-# Convergence was verified only for the ~0.06 A corrections the benchmark models
-# need. A bigger correction is the regime torchref's docstring warns about, and
-# nothing else in the output would reveal an under-converged step, so say so.
-RIGID_BODY_LARGE_SHIFT = 0.5
+# Convergence was first verified for the ~0.06 A corrections the benchmark models
+# need, then for a 1.58 A rmsd (2.69 A max) correction: 7MJC into the Tarhan
+# ALDH1B1 crystals, after place_model, where 30 and 100 iterations agreed to
+# 0.0002 in the final R_free (0.2377 / 0.2375). A bigger correction is the regime
+# torchref's docstring warns about, and nothing else in the output would reveal
+# an under-converged step, so say so.
+RIGID_BODY_LARGE_SHIFT = 2.0
 
 # Columns rsbooster's peak_report emits, preserved so peaks.csv stays a
 # drop-in for anything downstream (abismal-benchmarks/scripts/plot_progress.py
@@ -231,35 +239,89 @@ def _is_anomalous(ds):
     return "F(+)" in ds.columns
 
 
-def resolve_adp_mode(adp_mode, pdb_path):
-    """Pick isotropic vs anisotropic ADPs, auto-detecting from the model.
+def count_work_reflections(input_mtz):
+    """Work-set reflections (unique hkl) in the prepared data: flag 1 in torchref's convention, or 98% of all
+    reflections when there are no flags (torchref then draws a random 2% free set)."""
+    import reciprocalspaceship as rs
 
-    A model deposited with ANISOU records was refined anisotropically, and
-    reproducing that needs the anisotropic parameterization -- refining a
-    scalar B against it discards the tensor and costs real R. Measured on hewl:
-    anisotropic with a fitted restraint weight reaches Rfree 0.1468 against
-    0.1553 isotropic, consistently across three datasets.
+    ds = rs.read_mtz(str(input_mtz))
+    if "R-free-flags" in ds.columns:
+        return int((ds["R-free-flags"].to_numpy("float64") == 1).sum())
+    return int(round(0.98 * len(ds)))
+
+
+def choose_adp_mode(adp_mode, model_path, n_work):
+    """Isotropic or anisotropic B-factors, from the number of work reflections per refined parameter.
+
+    'auto' gives anisotropic B only at ADP_ANISO_MIN_REFLECTIONS_PER_PARAMETER or more work reflections per parameter,
+    counting 9 per anisotropic atom and 4 per isotropic one (coordinates included; riding hydrogens add none). The
+    atoms that would be anisotropic are torchref's default selection, every non-water heavy atom; waters stay
+    isotropic. The model's own ANISOU records, including ones written from a TLS model, are not consulted: below the
+    threshold they become isotropic B. An explicit 'isotropic' or 'anisotropic' is used as given.
     """
-    if adp_mode != "auto":
-        return adp_mode
     import gemmi
 
-    # Read through gemmi rather than grepping for ANISOU lines: prepare_data
-    # already loads the model with gemmi, and a .cif starting model has no
-    # ANISOU records at all, so text matching silently reports isotropic for
-    # every mmCIF input.
-    structure = gemmi.read_structure(str(pdb_path))
-    n_anisou = sum(
-        1 for model in structure for chain in model for residue in chain
-        for atom in residue if atom.aniso.nonzero()
-    )
-    mode = "anisotropic" if n_anisou else "isotropic"
+    st = gemmi.read_structure(str(model_path))
+    heavy = [(r.name, a) for ch in st[0] for r in ch for a in r if a.element.name not in ("H", "D")]
+    n_water = sum(1 for name, _ in heavy if name in ("HOH", "WAT", "DOD"))
+    n_aniso = len(heavy) - n_water
+    iso_ratio = n_work / max(4 * len(heavy), 1)
+    aniso_ratio = n_work / max(9 * n_aniso + 4 * n_water, 1)
+    if adp_mode == "auto":
+        mode = "anisotropic" if aniso_ratio >= ADP_ANISO_MIN_REFLECTIONS_PER_PARAMETER else "isotropic"
+        why = f"auto, threshold {ADP_ANISO_MIN_REFLECTIONS_PER_PARAMETER:g}"
+    else:
+        mode, why = adp_mode, "as requested"
     print(
-        f"adp-mode auto -> {mode} ({n_anisou} atoms with anisotropic U)",
+        f"adp-mode {mode} ({why}): {n_work} work reflections, {len(heavy)} non-hydrogen atoms; "
+        f"{iso_ratio:.1f} reflections per parameter isotropic, {aniso_ratio:.1f} anisotropic",
         flush=True,
     )
     return mode
 
+
+def place_model(model_path, cell, out_dir):
+    """Write the starting model into the merged data's cell, and return the new file's path.
+
+    The whole asymmetric unit is translated so its centroid keeps its fractional coordinates; the molecule itself is
+    not scaled, so its geometry is unchanged. That is how a crystal expands or contracts: the lattice changes, the
+    molecules much less. Everything else in the file is kept (waters, ligands, alternate conformations, hydrogens,
+    B-factors, ANISOU). A model whose cell already matches only gets the data's cell.
+
+    This replaces stamping the model's cell onto the data, which refined against density shrunk or stretched into
+    the model's cell. On the Tarhan ALDH1B1 data against 7MJC (cell 3-4% smaller, 100 K), refining in the data's cell
+    from this placement, with coordinate refinement, gave R_free 0.237-0.246 against 0.254-0.262 stamped, clashscore
+    4-5 against 11-13, and kept the A-B dimer at 37.4 A where stamping squeezed it to 36.2 (7MJC: 37.1). Keeping the
+    fractional coordinates instead (scaling the molecule with the lattice) stretches every bond by the cell change,
+    and at GEOMETRY_WEIGHT the restraints cannot undo 3-4%: R_free 0.277-0.299. The output follows the input format.
+    """
+    import gemmi
+
+    model_path = Path(model_path)
+    st = gemmi.read_structure(str(model_path))
+    old = gemmi.UnitCell(*st.cell.parameters)   # a copy: st.cell changes below
+    atoms = [a for model in st for ch in model for r in ch for a in r]
+    centroid = np.mean([[a.pos.x, a.pos.y, a.pos.z] for a in atoms], axis=0)
+    moved = np.array(cell.orthogonalize(old.fractionalize(gemmi.Position(*centroid))).tolist())
+    shift = moved - centroid
+    for a in atoms:
+        a.pos = gemmi.Position(a.pos.x + shift[0], a.pos.y + shift[1], a.pos.z + shift[2])
+    st.cell = cell
+    st.setup_cell_images()
+    diff = max(abs(c - o) / o for c, o in zip(cell.parameters[:3], old.parameters[:3]))
+    print(
+        f"model cell {tuple(round(x, 3) for x in old.parameters)} -> data cell "
+        f"{tuple(round(x, 3) for x in cell.parameters)} (largest axis change {100 * diff:.2f}%); "
+        f"asymmetric unit moved {np.linalg.norm(shift):.2f} A",
+        flush=True,
+    )
+    if model_path.suffix.lower() in (".cif", ".mmcif"):
+        out = Path(out_dir) / "input_model.cif"
+        st.make_mmcif_document().write_file(str(out))
+    else:
+        out = Path(out_dir) / "input_model.pdb"
+        st.write_pdb(str(out))
+    return out
 
 def adp_restraint_spec(adp_mode, aniso_sigma):
     """The ADP restraint parameters this worker owns, as {component: {attr: value}}.
@@ -408,52 +470,6 @@ def run_rigid_body(ref, spec, iterations=RIGID_BODY_ITER):
         )
 
 
-def reset_b_factors(ref, torch):
-    """Flatten every atomic displacement parameter to RESET_B.
-
-    torchref keeps ADPs in two places: a scalar ``model.adp`` for isotropic
-    atoms and a 6-component ``model.u`` for anisotropic ones. ``Model.adp_u6``
-    returns ``where(aniso_flag, U, B/8pi^2 * I)``, so for an anisotropic atom
-    ``adp`` is ignored entirely -- ``_apply_adp_partition`` does not even mark
-    it refinable. Resetting only ``adp`` therefore left the deposited tensors
-    untouched on every anisotropic atom, which on hewl is 1112 of 1210: 92% of
-    the model kept its published ADPs while the log claimed a flat start.
-
-    That defeats the point of the reset (RESET_B).
-    Both channels are reset here, the U tensor to the isotropic equivalent
-    ``B/(8 pi^2)`` on the diagonal and zero off it.
-    """
-    from torchref.model.parameter_wrappers import (
-        CholeskyMixedTensor, PositiveMixedTensor,
-    )
-
-    adp = ref.model.adp
-    ref.model.adp = PositiveMixedTensor(
-        torch.full_like(adp().detach(), RESET_B),
-        refinable_mask=adp.refinable_mask,
-        name="adp",
-    )
-
-    u = getattr(ref.model, "u", None)
-    if u is not None:
-        u_iso = RESET_B / (8.0 * math.pi ** 2)
-        current = u().detach()
-        flat = torch.zeros_like(current)
-        flat[..., :3] = u_iso          # u11, u22, u33; u12/u13/u23 stay zero
-        # Isotropic atoms are stored as all-NaN rows -- that is how torchref
-        # marks the iso/aniso split (`_apply_adp_partition` tests
-        # `isfinite(U).all(dim=1)`). Zeroing them would make every atom look
-        # anisotropic to any later `set_adp_mode`/`set_default_masks` call.
-        flat[~torch.isfinite(current).all(dim=-1)] = float("nan")
-        ref.model.u = CholeskyMixedTensor(
-            flat,
-            refinable_mask=u.refinable_mask,
-            name="aniso_U",
-            device=current.device,
-        )
-    ref.model.reset_cache()
-
-
 def _pick_free_value(values, counts, r_free_mtz):
     """Infer which flag value marks the free set: the minority of two values.
 
@@ -573,8 +589,8 @@ def prepare_data(mtz_path, pdb_path, out_dir, r_free_mtz=None,
 
     F(+)/F(-) are passed through untouched: torchref keeps a signed
     ``hkl_anomalous`` index and refines against both Friedel mates, so there is
-    nothing to merge here. The data cell is stamped to the model cell so
-    refinement, scaling, the output PDB and the map MTZ all share one cell.
+    nothing to merge here. The data keep their own cell; `place_model` moves the
+    model into it.
 
     Returns ``(input_mtz_path, anomalous)``.
     """
@@ -613,14 +629,6 @@ def prepare_data(mtz_path, pdb_path, out_dir, r_free_mtz=None,
             flush=True,
         )
 
-    # Stamp the model cell on before anything else touches the data. The merged
-    # MTZ carries whatever nominal cell the merge ran with -- for serial data
-    # that is a per-run average which can sit a percent or more from the model's
-    # -- and refinement, scaling, the output PDB and the map MTZ all have to
-    # share one cell anyway. Doing it here rather than after the R-free join
-    # also keeps the join off the difference: rs.DataSet.join rejects operands
-    # whose cells disagree by more than 0.5% in any parameter.
-    ds.cell = gemmi.read_structure(str(pdb_path)).cell
 
     if r_free_mtz is not None:
         ds = join_r_free_flags(ds, r_free_mtz, r_free_value=r_free_value)
@@ -962,9 +970,13 @@ def write_model(ref, out_dir, macro_cycles, rigid_body, refine_xyz, adp_mode):
 def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
         z_score_cutoff=Z_SCORE_CUTOFF, r_free_mtz=None, r_free_value=None,
         wavelength=None, adp_mode="auto", adp_aniso_sigma=ADP_ANISO_SIGMA,
-        rigid_body=True, rigid_body_iter=RIGID_BODY_ITER, refine_xyz=False):
+        rigid_body=True, rigid_body_iter=RIGID_BODY_ITER, refine_xyz=True,
+        geometry_weight=GEOMETRY_WEIGHT):
+    import gemmi
     import torch
     from torchref import LBFGSRefinement
+    from torchref.refinement.base_refinement import DEFAULT_GROUP_WEIGHTS
+    from torchref.refinement.weighting import ManualWeighting
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -975,7 +987,9 @@ def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
     )
     print(f"anomalous={anomalous}  device={device}", flush=True)
 
-    adp_mode = resolve_adp_mode(adp_mode, pdb_path)
+    # Refine in the data's own cell: move the model there rather than relabel the data with the model's cell.
+    pdb_path = place_model(pdb_path, gemmi.read_mtz_file(str(input_mtz)).cell, out_dir)
+    adp_mode = choose_adp_mode(adp_mode, pdb_path, count_work_reflections(input_mtz))
     dev = torch.device(device)
     # Only pass a wavelength when one was supplied, so torchref's own default
     # (1.0) stays the single source of truth otherwise. It drives the f'/f''
@@ -1006,8 +1020,14 @@ def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
             # even if a future abismal output sneaks one back in. Matches the
             # benchmark's phenix config (`french_wilson_scale = False`).
             french_wilson=False,
+            # Hydrogens, if the model has any, ride on their parent atoms: their coordinates are never refined.
+            hydrogens="keep",
+            hydrogen_mode="riding",
             **kwargs,
         )
+        # The geometry group weight (see GEOMETRY_WEIGHT), set as the torchref CLI's --weights does.
+        r.weighting = ManualWeighting({**DEFAULT_GROUP_WEIGHTS, "geometry": float(geometry_weight)})
+        r.reset_loss_state()
         apply_adp_restraints(
             r, adp_restraint_spec(adp_mode, aniso_sigma), "construction"
         )
@@ -1022,40 +1042,34 @@ def run(mtz_path, pdb_path, out_dir, device="cpu", macro_cycles=MACRO_CYCLES,
 
     ref = build(sigma)
 
-    # Reset every atomic B-factor to a flat starting value and invalidate the
-    # structure-factor cache so the new values take effect. See RESET_B for the
-    # ADP KL singularity this sits on.
-    reset_b_factors(ref, torch)
-
-    # Scale BEFORE reporting. The scale in force here was fitted by the
-    # constructor against the deposited B-factors, so measuring a flat-B model
-    # with it reads ~0.034 pessimistic and inflates the apparent improvement.
+    # Start from the model's own B-factors. The flat reset that used to sit here was for models refined against
+    # these very data, so their B-factors could not flatter the R-factors; with a model from another crystal or
+    # data set there is nothing to protect against, and on hewl skipping it changed R_free by less than 0.001.
+    #
+    # get_scales() is a cold start: it fits the scale, solvent and anisotropy terms afresh. Called once here, as
+    # torchref's docs say; refine_scaler() refits them warm inside the loop.
     ref.get_scales()
     rw0, rf0 = ref.get_rfactor()
+    print(f"Initial: Rwork={rw0:.4f}  Rfree={rf0:.4f}", flush=True)
     print(
-        f"Initial (B reset to {RESET_B}): Rwork={rw0:.4f}  Rfree={rf0:.4f}",
+        f"protocol: {macro_cycles} cycles of scale"
+        + (" + coordinates" if refine_xyz else "")
+        + f" + B-factors ({adp_mode}), riding hydrogens, geometry weight {float(geometry_weight):g}"
+        + (", after a rigid-body step" if rigid_body else ""),
         flush=True,
     )
 
-    # Macrocycles of bulk-solvent + scaling followed by atomic ADP refinement.
-    # This mirrors what LBFGSRefinement.refine() does per cycle, minus the
-    # refine_xyz() step: the benchmark's phenix protocol also refines only
-    # `rigid_body` + `individual_adp`, and letting torchref move coordinates
-    # lowered Rwork while raising Rfree (0.1576/0.1761 against 0.1671/0.1628
-    # on hewl) -- overfitting, not a better model. That is for a model refined
-    # against these crystals. One from another crystal form has to move to fit
-    # them, and --refine-xyz adds the coordinate step back: for an ALDH1B1
-    # serial data set against 7MJC (cell 3-4% smaller, 100 K), Rfree went from
-    # 0.358 to 0.242 at 2.8 A.
-    #
-    # get_scales() is a *cold* start: it replaces log_scale and rebuilds the
-    # solvent and anisotropy terms, discarding the scale the previous cycle
-    # refined. torchref's own docs say to call it once at construction and use
-    # refine_scaler() inside the loop.
+    # Each cycle: bulk solvent and scale, then coordinates, then B-factors -- torchref's own
+    # LBFGSRefinement.refine() order. Coordinates are refined by default: a starting model from another crystal or
+    # data set has to move (Tarhan ALDH1B1 from 7MJC: R_free 0.272 -> 0.242), and with isotropic B and the geometry
+    # weight above, hewl refined from an independent isomorphous model (5L9J) improved too (R_free 0.2285 -> 0.2136,
+    # anomalous CC 0.603 -> 0.650). The exception is a model already refined against these very data, which has
+    # nothing left to gain from moving; fixed_xyz (refine_xyz=False) keeps its coordinates.
     spec = adp_restraint_spec(adp_mode, sigma)
 
-    # Rigid body first, on the flat-B model, so the macrocycles refine ADPs
-    # against a model that is already in register.
+    # Rigid body first. place_model puts the asymmetric unit in the data's cell, but a model from another crystal
+    # form also sits differently within it: 7MJC needed a 1.58 A rmsd rigid-body correction in the Tarhan ALDH1B1
+    # crystals (R_free 0.59 -> 0.28 before any macrocycle), and without it the refinement never recovered (0.56).
     if rigid_body:
         run_rigid_body(ref, spec, rigid_body_iter)
 
@@ -1160,8 +1174,9 @@ def main(argv=None):
         "--adp-mode",
         default="auto",
         choices=["auto", "isotropic", "anisotropic"],
-        help="ADP parametrization. 'auto' (default) refines anisotropically "
-             "when the model carries ANISOU records, isotropically otherwise.",
+        help="ADP parametrization. 'auto' (default) refines anisotropically only "
+             f"with at least {ADP_ANISO_MIN_REFLECTIONS_PER_PARAMETER:g} work "
+             "reflections per refined parameter, isotropically otherwise.",
     )
     p.add_argument(
         "--adp-aniso-sigma",
@@ -1175,12 +1190,11 @@ def main(argv=None):
         "--no-rigid-body",
         dest="rigid_body",
         action="store_false",
-        help="Skip the per-chain rigid-body step that runs before the ADP "
-             "macrocycles. On by default: it is 6 parameters per chain against "
-             "tens of thousands of reflections, so it cannot overfit, and it "
-             "improves both Rwork and Rfree whenever the starting model is not "
-             "already in register with the data (worth ~0.004 on both for "
-             "cxidb_81_small, ~0.000 on hewl).",
+        help="Skip the per-chain rigid-body step that runs before the "
+             "macrocycles. On by default: it is 6 parameters per chain, so it "
+             "cannot overfit, and a model from another crystal form needs it "
+             "even after being moved into the data's cell (7MJC into the "
+             "Tarhan ALDH1B1 crystals: a 1.58 A correction).",
     )
     p.add_argument(
         "--rigid-body-iter",
@@ -1199,10 +1213,22 @@ def main(argv=None):
              "0 disables anomalous refinement and forces a Friedel-merged read.",
     )
     p.add_argument(
-        "--refine-xyz",
-        action="store_true",
-        help="Also refine atomic coordinates in each macrocycle, for a model "
-             "from a different crystal form. Off by default.",
+        "--fixed-xyz",
+        dest="refine_xyz",
+        action="store_false",
+        default=True,
+        help="Keep the atomic coordinates fixed and refine only scale and "
+             "B-factors. Coordinates are refined by default; fix them only for "
+             "a model already refined against these very data.",
+    )
+    p.add_argument("--refine-xyz", dest="refine_xyz", action="store_true",
+                   help=argparse.SUPPRESS)  # now the default; kept for older commands
+    p.add_argument(
+        "--geometry-weight",
+        type=float,
+        default=GEOMETRY_WEIGHT,
+        help=f"TorchRef's geometry group weight (default {GEOMETRY_WEIGHT:g}; "
+             "torchref's own is 0.2).",
     )
     args = p.parse_args(argv)
     run(
@@ -1220,6 +1246,7 @@ def main(argv=None):
         rigid_body=args.rigid_body,
         rigid_body_iter=args.rigid_body_iter,
         refine_xyz=args.refine_xyz,
+        geometry_weight=args.geometry_weight,
     )
 
 

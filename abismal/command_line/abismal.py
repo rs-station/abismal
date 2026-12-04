@@ -112,7 +112,7 @@ def main(args=None):
                 rigid_body_iter=parser.torchref_rigid_body_iter,
                 allow_overlap=parser.torchref_allow_overlap,
                 num_cpus=parser.torchref_num_cpus,
-                refine_xyz=parser.torchref_refine_xyz,
+                refine_xyz=not parser.torchref_fixed_xyz,
                 # --separate: also phase difference maps between the ASUs with each refinement of ASU 0.
                 num_asus=dm.num_asus if parser.separate else 1,
             )

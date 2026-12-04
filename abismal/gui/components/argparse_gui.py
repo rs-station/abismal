@@ -109,6 +109,7 @@ class ArgparseGUIBase:
         "debug",
         "embed",
         "verbosity",
+        "torchref_refine_xyz",  # hidden: coordinate refinement is the default now
     ]
 
     def _make_group_container(self, named_children):

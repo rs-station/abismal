@@ -624,12 +624,10 @@ def test_r_free_join_still_rejects_a_spacegroup_mismatch(worker, tmp_path):
         worker.join_r_free_flags(ds, flags)
 
 
-def test_prepare_data_stamps_the_model_cell(worker, tmp_path):
-    """The written input_data.mtz carries the model's cell, not the merge's.
+def test_prepare_data_keeps_the_data_cell(worker, tmp_path):
+    """The written input_data.mtz keeps the merge's own cell; the model is moved into it instead (place_model).
 
-    Regression test for ordering: stamping the cell after the R-free join left
-    the join to compare the merge cell against the flag file's, which fails on
-    serial data whose nominal cell drifts from the model.
+    The R-free flags still join by Miller index even though their file's cell differs.
     """
     import reciprocalspaceship as rs
 
@@ -649,5 +647,122 @@ def test_prepare_data_stamps_the_model_cell(worker, tmp_path):
         data, str(pdb), str(tmp_path), r_free_mtz=flags
     )
     written = rs.read_mtz(out_path)
-    assert written.cell.parameters == pytest.approx(model_cell, abs=1e-3)
+    assert written.cell.parameters == pytest.approx(merged_cell, abs=1e-3)
     assert "R-free-flags" in written.columns
+
+
+# --------------------------------------------------------------------------
+# place_model: the model moves into the data's cell, its geometry unchanged
+# --------------------------------------------------------------------------
+
+_MODEL_PDB = """\
+CRYST1   40.000   50.000   60.000  90.00  90.00  90.00 P 21 21 21    4
+ATOM      1  N   ALA A   1      12.000  15.000  20.000  1.00 20.00           N
+ATOM      2  CA  ALA A   1      13.400  15.300  20.100  1.00 21.00           C
+ANISOU    2  CA  ALA A   1     2500   2700   2600    100    -50     30       C
+ATOM      3  C   ALA A   1      14.100  14.000  20.500  1.00 22.00           C
+ATOM      4  O   ALA A   1      13.600  12.900  20.300  1.00 23.00           O
+ATOM      5  H   ALA A   1      11.500  15.700  19.600  1.00 20.00           H
+ATOM      6  CA  GLY B   1      25.000  30.000  35.000  1.00 25.00           C
+HETATM    7 ZN    ZN A 101      14.000  17.000  22.000  1.00 30.00          ZN
+HETATM    8  O   HOH A 201      10.000  12.000  18.000  1.00 35.00           O
+END
+"""
+
+
+def _write_model(tmp_path, name="model.pdb"):
+    path = tmp_path / name
+    path.write_text(_MODEL_PDB)
+    return path
+
+
+def _atoms(st):
+    return [a for ch in st[0] for r in ch for a in r]
+
+
+def test_place_model_moves_the_asu_without_scaling_it(worker, tmp_path):
+    """Data cell 4% larger: the ASU centroid keeps its fractional coordinates, every interatomic distance stays."""
+    src = _write_model(tmp_path)
+    before = gemmi.read_structure(str(src))
+    cell = gemmi.UnitCell(41.6, 52.0, 62.4, 90, 90, 90)
+
+    out = worker.place_model(src, cell, tmp_path)
+    after = gemmi.read_structure(str(out))
+
+    assert after.cell.parameters == pytest.approx(cell.parameters, abs=1e-3)
+    a0, a1 = _atoms(before), _atoms(after)
+    assert [a.name for a in a0] == [a.name for a in a1]
+    d0 = np.array([[p.pos.dist(q.pos) for q in a0] for p in a0])
+    d1 = np.array([[p.pos.dist(q.pos) for q in a1] for p in a1])
+    np.testing.assert_allclose(d1, d0, atol=2e-3)       # PDB coordinates carry three decimals
+    c0 = np.mean([a.pos.tolist() for a in a0], axis=0)
+    c1 = np.mean([a.pos.tolist() for a in a1], axis=0)
+    f0 = before.cell.fractionalize(gemmi.Position(*c0))
+    f1 = cell.fractionalize(gemmi.Position(*c1))
+    np.testing.assert_allclose([f1.x, f1.y, f1.z], [f0.x, f0.y, f0.z], atol=1e-4)
+
+
+def test_place_model_keeps_everything_in_the_file(worker, tmp_path):
+    """Waters, ions, hydrogens, B-factors and ANISOU all survive the move."""
+    out = worker.place_model(_write_model(tmp_path), gemmi.UnitCell(41.6, 52.0, 62.4, 90, 90, 90), tmp_path)
+    st = gemmi.read_structure(str(out))
+    names = [r.name for ch in st[0] for r in ch]
+    assert "HOH" in names and "ZN" in names
+    atoms = _atoms(st)
+    assert any(a.element.name == "H" for a in atoms)
+    b = {(r.name, a.name): round(a.b_iso, 2) for ch in st[0] for r in ch for a in r}
+    assert b == {("ALA", "N"): 20, ("ALA", "CA"): 21, ("ALA", "C"): 22, ("ALA", "O"): 23, ("ALA", "H"): 20,
+                 ("GLY", "CA"): 25, ("ZN", "ZN"): 30, ("HOH", "O"): 35}
+    ca = next(a for a in atoms if a.name == "CA" and a.aniso.nonzero())
+    assert ca.aniso.u11 == pytest.approx(0.25, abs=1e-4)
+
+
+def test_place_model_is_a_noop_when_the_cells_agree(worker, tmp_path):
+    src = _write_model(tmp_path)
+    before = gemmi.read_structure(str(src))
+    out = worker.place_model(src, before.cell, tmp_path)
+    after = gemmi.read_structure(str(out))
+    for p, q in zip(_atoms(before), _atoms(after)):
+        assert p.pos.dist(q.pos) < 2e-3
+
+
+def test_place_model_writes_cif_for_cif_input(worker, tmp_path):
+    st = gemmi.read_structure(str(_write_model(tmp_path)))
+    st.setup_entities()
+    cif = tmp_path / "model.cif"
+    st.make_mmcif_document().write_file(str(cif))
+    out = worker.place_model(cif, gemmi.UnitCell(41.6, 52.0, 62.4, 90, 90, 90), tmp_path)
+    assert out.suffix == ".cif"
+    assert len(_atoms(gemmi.read_structure(str(out)))) == 8
+
+
+# --------------------------------------------------------------------------
+# choose_adp_mode: anisotropic only with enough reflections per parameter
+# --------------------------------------------------------------------------
+
+def test_choose_adp_mode_by_reflections_per_parameter(worker, tmp_path):
+    """The model has 7 non-hydrogen atoms, one a water: 6 x 9 + 1 x 4 = 58 anisotropic parameters."""
+    src = _write_model(tmp_path)
+    threshold = worker.ADP_ANISO_MIN_REFLECTIONS_PER_PARAMETER
+    enough = int(np.ceil(58 * threshold))
+    assert worker.choose_adp_mode("auto", src, enough) == "anisotropic"
+    assert worker.choose_adp_mode("auto", src, enough - 1) == "isotropic"
+
+
+def test_choose_adp_mode_honours_an_explicit_mode(worker, tmp_path):
+    src = _write_model(tmp_path)
+    assert worker.choose_adp_mode("anisotropic", src, 1) == "anisotropic"
+    assert worker.choose_adp_mode("isotropic", src, 10 ** 9) == "isotropic"
+
+
+def test_count_work_reflections(worker, tmp_path):
+    """Flag 1 marks work reflections (torchref's convention after the join); without flags, 98% of them."""
+    import reciprocalspaceship as rs
+
+    cell = (30.0, 40.0, 50.0, 90.0, 90.0, 90.0)
+    data = rs.read_mtz(_mtz(tmp_path, "data.mtz", cell))
+    flagged = data.copy()
+    flagged["R-free-flags"] = rs.DataSeries([0, 1, 1, 1, 1], index=data.index, dtype="MTZInt")
+    flagged.write_mtz(str(tmp_path / "flagged.mtz"))
+    assert worker.count_work_reflections(tmp_path / "flagged.mtz") == 4
+    assert worker.count_work_reflections(tmp_path / "data.mtz") == 5      # round(0.98 * 5)
