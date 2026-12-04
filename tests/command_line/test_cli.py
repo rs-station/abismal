@@ -204,3 +204,17 @@ def test_plain_feed_forward_layers(conventional_mtz):
         flags,
         files,
     )
+
+
+def test_separate_lists(conventional_mtz, tmp_path):
+    """Text files listing the inputs, one ASU per list with --separate."""
+    lists = []
+    for name in ("apo.txt", "soak.txt"):
+        p = tmp_path / name
+        p.write_text(f"# {name}\n{conventional_mtz}\n")
+        lists.append(str(p))
+    run_abismal(
+        base_flags + ('--separate',),
+        lists,
+        (lambda: exists('asu_1_epoch_1.mtz'), lambda: not exists('asu_2_epoch_1.mtz')),
+    )

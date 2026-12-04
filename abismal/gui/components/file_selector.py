@@ -242,8 +242,8 @@ class ServerFileSelectorWidget(widgets.VBox):
 
 
 class ReflectionFileSelector(ServerFileSelectorWidget):
-    header_string = "Input Reflection Files (*.stream, *.expt/refl, *.mtz)"
-    file_types = [".mtz", ".expt", ".refl", ".json", ".pickle", ".stream"]
+    header_string = "Input Reflection Files (*.stream, *.expt/refl, *.mtz, or *.txt/*.lst lists of them)"
+    file_types = [".mtz", ".expt", ".refl", ".json", ".pickle", ".stream", ".txt", ".lst"]
 
     def __init__(self, *args, **kwargs):
         kwargs.pop('name', None)

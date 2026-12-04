@@ -37,6 +37,60 @@ def _is_mtz_file(s):
 def _is_dials_file(s):
     return _is_refl_file(s) or _is_expt_file(s)
 
+def _is_reflection_file(s):
+    return any(_is_file_type(s, endings) for endings in _file_endings.values())
+
+def read_file_list(path):
+    """
+    The reflection files a list file names, one path per line.
+
+    Blank lines and lines starting with '#' are skipped. A relative path is
+    relative to the directory holding the list, so a list and its data can be
+    moved together. A list names reflection files only, never another list.
+    """
+    import os
+    base = os.path.dirname(os.path.abspath(path))
+    files = []
+    with open(path) as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            if not _is_reflection_file(line):
+                raise ValueError(
+                    f"{path}, line {n}: {line!r} is not a reflection file. A list names .stream, .mtz or "
+                    f".expt/.refl files (one per line), not other lists.")
+            files.append(line if os.path.isabs(line) else os.path.join(base, line))
+    if not files:
+        raise ValueError(f"{path} lists no reflection files.")
+    return files
+
+def input_groups(inputs, separate=False):
+    """
+    The inputs as groups of reflection files. With `separate`, group i is merged into ASU i.
+
+    Each input is either a reflection file or a list file naming reflection files (see `read_file_list`); any input
+    that is not a reflection file is read as a list. Each list is one group. Bare files are grouped as --separate
+    always did: one group per .stream or .mtz file, one per .expt/.refl pair (the i-th .expt with the i-th .refl).
+    Without `separate`, there is one group per list, or one group of all the bare files. Lists and bare reflection
+    files can't be mixed, because which ASU a bare file belongs to would be ambiguous.
+    """
+    inputs = [str(f) for f in inputs]
+    lists = [f for f in inputs if not _is_reflection_file(f)]
+    if lists and len(lists) < len(inputs):
+        raise ValueError(
+            "Pass either reflection files or lists of them, not both. Not reflection files, so read as lists: "
+            + ", ".join(lists))
+    if lists:
+        return [read_file_list(f) for f in lists]
+    if not separate:
+        return [inputs]
+    if all(_is_dials_file(f) for f in inputs):
+        expts = [f for f in inputs if _is_expt_file(f)]
+        refls = [f for f in inputs if _is_refl_file(f)]
+        return [[e, r] for e, r in zip(expts, refls)]
+    return [[f] for f in inputs]
+
 def _split_metadata_keys(value):
     """Turn the CLI's comma-separated string into the list MTZLoader wants.
 
@@ -185,28 +239,29 @@ class DataManager:
         `num_asus`, but the files are parsed only as the result is iterated,
         and it can be iterated only once.
         """
-        asu_id = 0
-        if all([_is_stream_file(f) for f in self.inputs]):
+        groups = input_groups(self.inputs, self.separate)
+        files = [f for group in groups for f in group]
+        # With --separate, the files of group i go to ASU i; otherwise everything is ASU 0.
+        asu_ids = [i if self.separate else 0 for i in range(len(groups))]
+        data = []
+        if all([_is_stream_file(f) for f in files]):
             from abismal.io import StreamLoader
-            data = []
+            for asu_id, group in zip(asu_ids, groups):
+                for stream_file in group:
+                    loader = StreamLoader(
+                        stream_file,
+                        cell=self.cell,
+                        dmin=self.dmin,
+                        asu_id=asu_id,
+                        wavelength=self.wavelength,
+                        isigi_cutoff=self.isigi_cutoff,
+                        cell_tol=self.cell_tol,
+                    )
+                    if self.cell is None:
+                        self.cell = loader.cell
+                    data.append(loader.get_dataset(num_cpus=self.num_cpus))
 
-            for stream_file in self.inputs:
-                loader = StreamLoader(
-                    stream_file, 
-                    cell=self.cell, 
-                    dmin=self.dmin, 
-                    asu_id=asu_id, 
-                    wavelength=self.wavelength,
-                    isigi_cutoff=self.isigi_cutoff,
-                    cell_tol=self.cell_tol,
-                )
-                if self.separate:
-                    asu_id += 1
-                if self.cell is None:
-                    self.cell = loader.cell
-                data.append(loader.get_dataset(num_cpus=self.num_cpus))
-
-        elif all([_is_dials_file(f) for f in self.inputs]):
+        elif all([_is_dials_file(f) for f in files]):
             # Checked before the loader, not inside it. dxtbx is imported several
             # frames down and after the manager has started work, so a missing
             # DIALS stack otherwise surfaces as a bare ModuleNotFoundError with
@@ -214,19 +269,18 @@ class DataManager:
             # types need one.
             from abismal.io._dials_check import require_dials
 
-            require_dials([f for f in self.inputs if _is_dials_file(f)])
+            require_dials(files)
 
             from abismal.io import StillsLoader
-            expt_files = [f for f in self.inputs if _is_expt_file(f)]
-            refl_files = [f for f in self.inputs if _is_refl_file(f)]
-
-            data = []
-            if self.separate:
-                for expt,refl in zip(expt_files, refl_files):
-                    loader = StillsLoader([expt], [refl], self.spacegroup, self.cell, self.dmin, asu_id, cell_tol=self.cell_tol, isigi_cutoff=self.isigi_cutoff)
-                    asu_id += 1
-                    data.append(loader.get_dataset(num_cpus=self.num_cpus))
-            else:
+            for asu_id, group in zip(asu_ids, groups):
+                # The i-th .expt goes with the i-th .refl, within each group.
+                expt_files = [f for f in group if _is_expt_file(f)]
+                refl_files = [f for f in group if _is_refl_file(f)]
+                if len(expt_files) != len(refl_files):
+                    raise ValueError(
+                        f"{len(expt_files)} .expt and {len(refl_files)} .refl files"
+                        + (f" for ASU {asu_id}" if self.separate else "")
+                        + ". They are paired in order, so there must be as many of each.")
                 loader = StillsLoader(
                     expt_files, refl_files, self.spacegroup, self.cell, self.dmin, asu_id=asu_id,
                     cell_tol=self.cell_tol, isigi_cutoff=self.isigi_cutoff,
@@ -234,16 +288,14 @@ class DataManager:
                 data.append(loader.get_dataset(num_cpus=self.num_cpus))
             if self.cell is None:
                 self.cell = loader.cell
-        elif all([_is_mtz_file(f) for f in self.inputs]):
+        elif all([_is_mtz_file(f) for f in files]):
             from abismal.io import MTZLoader
-            data = []
-            for mtz in self.inputs:
-                loader = MTZLoader(mtz, dmin=self.dmin, cell=self.cell,
-                                   spacegroup=self.spacegroup, asu_id=asu_id,
-                                   metadata_keys=self.mtz_metadata)
-                if self.separate:
-                    asu_id += 1
-                data.append(loader.get_dataset())
+            for asu_id, group in zip(asu_ids, groups):
+                for mtz in group:
+                    loader = MTZLoader(mtz, dmin=self.dmin, cell=self.cell,
+                                       spacegroup=self.spacegroup, asu_id=asu_id,
+                                       metadata_keys=self.mtz_metadata)
+                    data.append(loader.get_dataset())
             if self.cell is None:
                 self.cell = loader.cell
 
@@ -267,9 +319,7 @@ class DataManager:
             logger.warning(warning)
             status("WARNING: " + warning)
 
-        self.num_asus = asu_id
-        if not self.separate:
-            self.num_asus = self.num_asus + 1
+        self.num_asus = len(groups) if self.separate else 1
         if self.separate_friedel_mates:
             self.num_asus = 2
 

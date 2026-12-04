@@ -37,7 +37,10 @@ args_and_kwargs=(
             "inputs",
         ),{
             "nargs": '+',
-            "help": 'Either .stream files from CrystFEL or .refl and .expt files from dials',
+            "help": 'Reflection files: .stream files from CrystFEL, .expt and .refl files from DIALS, or .mtz '
+                    'files. Or text files listing them, one path per line (relative paths are relative to the '
+                    'list), for more files than a command line holds; any input that is not a reflection file is '
+                    'read as a list. With --separate, each list is merged into its own ASU.',
         }
     ),
 
@@ -77,7 +80,8 @@ args_and_kwargs=(
         (
             "--separate",
         ),{
-        "help": "Merge the contents of each input file into a separate output file. ",
+        "help": "Merge each input into its own ASU and output file: each .stream or .mtz file, each .expt/.refl "
+                "pair, or each list of files. ",
         "action": "store_true",
         }
     ),
