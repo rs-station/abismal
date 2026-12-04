@@ -5,6 +5,13 @@ from .loader import DataLoader, make_record, split_by_image
 
 
 
+# Stop estimating the unit cell once every parameter's standard error is at most this fraction of its value (0.01%,
+# 0.01 A on a 100 A axis: well inside the crystal-to-crystal scatter of serial data, about 0.1-0.2% on cxidb 81), but
+# read at least CELL_MIN_FILES files. See StillsLoader.get_average_cell.
+CELL_REL_SE = 1e-4
+CELL_MIN_FILES = 20
+
+
 class StillsLoader(DataLoader):
     """ DIALS stills loader """
     def __init__(self, expt_files, refl_files, spacegroup=None, cell=None, dmin=None, asu_id=0, include_eo=True, cell_tol=None, isigi_cutoff=None):
@@ -22,7 +29,6 @@ class StillsLoader(DataLoader):
 
         require_dials(list(expt_files) + list(refl_files))
 
-        from dxtbx.model.experiment_list import ExperimentListFactory  #defer defer defer defer
         self.expt_files = expt_files
         self.refl_files = refl_files
         self.dmin = dmin
@@ -30,66 +36,76 @@ class StillsLoader(DataLoader):
         self.isigi_cutoff = isigi_cutoff
         self.asu_id = asu_id
 
-        elist_list = [ExperimentListFactory.from_json_file(expt_file, check_format=False) for expt_file in self.expt_files]
-        self.cell,self.spacegroup = cell,spacegroup 
-        if self.cell is None:
-            self.cell = self.get_average_cell(elist_list)
+        self.cell,self.spacegroup = cell,spacegroup
         if self.spacegroup is None:
-            self.spacegroup = self.get_space_group(elist_list)
-
+            self.spacegroup = self.get_space_group(self.expt_files[0])
+        if self.cell is None:
+            self.cell = self.get_average_cell(self.expt_files)
 
     @staticmethod
-    def get_average_cell(elist_list):
+    def _crystal_cells(expt_file):
+        """The unit cell parameters of every crystal in one .expt file, as an (n, 6) array."""
+        from dxtbx.model.experiment_list import ExperimentListFactory
+        elist = ExperimentListFactory.from_json_file(expt_file, check_format=False)
+        return np.array([c.get_unit_cell().parameters() for c in elist.crystals()]).reshape(-1, 6)
+
+    @staticmethod
+    def get_average_cell(expt_files, rel_se=CELL_REL_SE, min_files=CELL_MIN_FILES, seed=0):
         """
-        Parameters
-        ----------
-        elist_list : list
-            A list of DIALS experiment lists 
+        The mean unit cell over the crystals of `expt_files`, estimated from a random sample of the files.
+
+        cctbx.xfel writes up to hundreds of thousands of small files, and reading them all for the cell took minutes.
+        Files are read in a seeded random order until the standard error of every parameter, relative to its value,
+        is at most `rel_se`, and at least `min_files` have been read (all of them, if there are fewer). The order is
+        random because the cell drifts over a run: on cxidb 81, a fell 0.18% from the first file to the last, ten
+        times the 1e-4 target, so the first files alone would give a biased mean.
+
+        Crystals in one file share conditions and are not independent, so the file is the sampling unit: the mean is
+        the ratio of the sampled files' parameter sums to their crystal counts, and its standard error the
+        ratio estimator's, from the scatter of the per-file sums about it.
 
         Returns
         -------
             cell : gemmi.UnitCell
         """
-        cell = np.zeros(6)
-        l = 0
-        from tqdm import tqdm
         from abismal.status import status
         status("Estimating the unit cell from the DIALS models")
-        for elist in tqdm(elist_list):
-            crystals = elist.crystals()
-            cell += np.array([c.get_unit_cell().parameters() for c in crystals]).sum(0)
-            l += len(crystals)
-        cell = cell/l
-        cell = gemmi.UnitCell(*cell)
-        print(f"Average cell: {cell}")
+        order = np.random.default_rng(seed).permutation(len(expt_files))
+        sums, counts = [], []
+        for k, i in enumerate(order, 1):
+            cells = StillsLoader._crystal_cells(expt_files[i])
+            sums.append(cells.sum(0))
+            counts.append(len(cells))
+            if k < min(min_files, len(expt_files)) or sum(counts) == 0:
+                continue
+            S, n = np.array(sums), np.array(counts, dtype=float)
+            mean = S.sum(0) / n.sum()
+            if k == len(expt_files):
+                se = np.zeros(6)
+                break
+            resid = S - n[:, None] * mean
+            se = np.sqrt((resid ** 2).sum(0) / (k * (k - 1))) / n.mean()
+            if np.all(se <= rel_se * np.abs(mean)):
+                break
+        if sum(counts) == 0:
+            raise ValueError("The .expt files hold no crystals to take a unit cell from.")
+        cell = gemmi.UnitCell(*mean)
+        print(f"Average cell: {cell}, from {sum(counts)} crystals in {k} of {len(expt_files)} files "
+              f"(largest relative standard error {np.max(se / np.abs(mean)):.1e})")
         return cell
 
     @staticmethod
-    def get_space_group(elist_list, check_consistent=False):
+    def get_space_group(expt_file):
         """
-        This method will raise a `ValueError` if all the space groups do not match. 
-
-        Parameters
-        ----------
-        elist_list : list
-            A list of DIALS experiment lists 
+        The space group of the first crystal in `expt_file`.
 
         Returns
         -------
             spacegroup :  gemmi.SpaceGroup
         """
-        hms = elist_list[0].crystals()[0].get_space_group().type().universal_hermann_mauguin_symbol()
-        if not check_consistent:
-            return gemmi.SpaceGroup(hms)
-
-        from tqdm import tqdm
-        for elist in tqdm(elist_list):
-            crystals = elist.crystals()
-            _hms = np.array([c.get_space_group().type().universal_hermann_mauguin_symbol() for c in crystals])
-            if not np.all(_hms == hms):
-                cid = np.where(_hms != hms)[0][0]
-                raise ValueError(f"Crystal {cid} has Universal Hermann Mauguin symbol {_hms[cid]} but {hms} was expected")
-        return gemmi.SpaceGroup(hms)
+        from dxtbx.model.experiment_list import ExperimentListFactory
+        elist = ExperimentListFactory.from_json_file(expt_file, check_format=False)
+        return gemmi.SpaceGroup(elist.crystals()[0].get_space_group().type().universal_hermann_mauguin_symbol())
 
     def get_dataset(self, num_cpus=1):
         """
