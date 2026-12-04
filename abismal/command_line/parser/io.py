@@ -1,6 +1,11 @@
 title = "IO"
 description = "Arguments controlling file inputs and outputs."
 
+from pathlib import Path
+from abismal.command_line.parser.custom_types import directory
+
+
+from abismal.io.parallel import available_cpus
 
 args_and_kwargs=(
     (
@@ -9,8 +14,8 @@ args_and_kwargs=(
             "--out-dir",
         ),{
         "help": "The directory in which to output results. The current working directory by default",
-        "default": ".",
-        "type": str,
+        "default": Path("."),
+        "type": directory,
         }
     ),
 
@@ -18,8 +23,11 @@ args_and_kwargs=(
         (
             "--num-cpus",
         ),{
-        "help": "Number of CPUs to use for parsing CrystFEL .stream files with default 1.",
-        "default": 1,
+        "help": "How many processes may parse input files in parallel. The default is the number "
+        "of CPUs this process may use (its CPU affinity, which srun --cpu-bind sets). Parsing is "
+        "split by file for DIALS input and by groups of chunks for CrystFEL .stream files; 1 parses "
+        "serially.",
+        "default": available_cpus(),
         "type": int,
         }
     ),
@@ -29,7 +37,10 @@ args_and_kwargs=(
             "inputs",
         ),{
             "nargs": '+',
-            "help": 'Either .stream files from CrystFEL or .refl and .expt files from dials',
+            "help": 'Reflection files: .stream files from CrystFEL, .expt and .refl files from DIALS, or .mtz '
+                    'files. Or text files listing them, one path per line (relative paths are relative to the '
+                    'list), for more files than a command line holds; any input that is not a reflection file is '
+                    'read as a list. With --separate, each list is merged into its own ASU.',
         }
     ),
 
@@ -47,7 +58,7 @@ args_and_kwargs=(
         (
             "--reference-mtz",
         ),{
-            "type": str,
+            "type": Path,
             "default" : None,
             "help": 'A reference mtz file which will be used to determine the reindexing operator.',
         }
@@ -55,9 +66,22 @@ args_and_kwargs=(
 
     (
         (
+            "--final-cchalf",
+        ),{
+            "type": float,
+            "default": 0.3,
+            "help": "After training, also write asu_*_final.mtz, cut at the resolution where the online merge's CC1/2 "
+                    "first falls below this value (interpolated between shells), and refine it if torchref is in use. "
+                    "Default 0.3. 0 turns this off. Needs the online merge; without it the final output is not cut.",
+        }
+    ),
+
+    (
+        (
             "--separate",
         ),{
-        "help": "Merge the contents of each input file into a separate output file. ",
+        "help": "Merge each input into its own ASU and output file: each .stream or .mtz file, each .expt/.refl "
+                "pair, or each list of files. ",
         "action": "store_true",
         }
     ),
@@ -92,4 +116,13 @@ args_and_kwargs=(
         }
     ),
 
+    (
+        (
+            "--mtz-metadata",
+        ),{
+            "type": str,
+            "default" : None,
+            "help": 'Comma-separated list of metadata keys for mtz files. ',
+        }
+    ),
 )
