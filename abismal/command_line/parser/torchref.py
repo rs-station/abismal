@@ -77,8 +77,9 @@ args_and_kwargs = (
             "--torchref-adp-mode",
         ), {
             "help": "ADP parametrization for torchref refinement. 'auto' "
-                    "(default) refines anisotropically when the starting model "
-                    "carries ANISOU records and isotropically otherwise.",
+                    "(default) refines anisotropically only with at least 7 work "
+                    "reflections per refined parameter, isotropically otherwise. "
+                    "'isotropic' or 'anisotropic' overrides it.",
             "default": "auto",
             "choices": ["auto", "isotropic", "anisotropic"],
             "type": str,
