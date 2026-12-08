@@ -121,6 +121,12 @@ def main(args=None):
     if parser.scale_init_file is not None:
         logger.info(f"Initializing the scale model from {parser.scale_init_file}")
         load_weights(str(parser.scale_init_file), model.scale_model, "scale_model")
+        # The scale model only makes sense on inputs standardized as they were when it was trained, so its
+        # standardization moments come with it. They were frozen there after the first epoch, and the saved
+        # `frozen` flag keeps them fixed here too.
+        for name in ("standardize_intensity", "standardize_metadata"):
+            if getattr(model, name, None) is not None:
+                load_weights(str(parser.scale_init_file), getattr(model, name), name)
 
     if parser.posterior_init_file is not None:
         logger.info(

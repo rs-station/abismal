@@ -218,3 +218,32 @@ def test_separate_lists(conventional_mtz, tmp_path):
         lists,
         (lambda: exists('asu_1_epoch_1.mtz'), lambda: not exists('asu_2_epoch_1.mtz')),
     )
+
+
+def test_two_stage_frozen_scales(conventional_mtz, tmp_path):
+    """
+    Merge without --anomalous, then merge again with --anomalous from that scale model, frozen
+    (--scale-init-file + --freeze-scales). The second run must keep the first run's scale network and its
+    input standardization exactly: the network is meaningless on inputs standardized any other way, and
+    re-estimating the moments in the second run's first epoch would shift them under a frozen network.
+    """
+    import torch
+
+    def state(path):
+        return torch.load(path, map_location="cpu", weights_only=False)["state_dict"]
+
+    stage1, stage2 = tmp_path / "stage1", tmp_path / "stage2"
+    abismal_main([*base_flags, "-o", str(stage1), conventional_mtz])
+    abismal_main([*base_flags, "--anomalous", "--scale-init-file", str(stage1 / "epoch_2.pt"), "--freeze-scales",
+                  "-o", str(stage2), conventional_mtz])
+
+    pretrained = state(stage1 / "epoch_2.pt")
+    for epoch in (1, 2):
+        merged = state(stage2 / f"epoch_{epoch}.pt")
+        kept = [k for k in pretrained if k.startswith(("scale_model.", "standardize_"))]
+        assert kept, "the checkpoint has no scale model or standardization to compare"
+        for k in kept:
+            assert torch.equal(merged[k], pretrained[k]), f"{k} changed in stage 2, epoch {epoch}"
+        # and the structure factors were fit anomalously: the posterior's per-reflection tensors are bigger
+        post = [k for k in merged if k.startswith("surrogate_posterior.") and k in pretrained]
+        assert any(merged[k].shape != pretrained[k].shape for k in post)
