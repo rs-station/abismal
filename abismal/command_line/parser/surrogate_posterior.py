@@ -1,6 +1,7 @@
 title = "Surrogate posteriors"
 description = "Arguments affecting the parameterization and initialization of surrogate posteriors"
 
+from pathlib import Path
 from abismal.scaling.scaling import ImageScaler
 
 args_and_kwargs = (
@@ -43,30 +44,19 @@ args_and_kwargs = (
                     "The default is foldednormal. ",
             "type": str.lower,
             "default" : "foldednormal",
-            "choices" : ["normal", "foldednormal", "rice", "gamma", "truncatednormal"],
+            "choices" : ["foldednormal", "rice", "gamma", "nakagami", "lognormal"],
         }
     ),
 
-
-    (
-        (
-            "--posterior-rank",
-        ),{
-            "help": "This parameter makes the normal posterior low-rank multivariate. "
-                    "By default, this is 1 (univariate). ",
-            "type": int,
-            "default" : 1,
-        }
-    ),
 
     (
         (
             "--scale-posterior-distribution",
         ),{
             "help": "Define the type of posterior distribution for scales. "
-                    "The default is normal. ",
+                    "The default is lognormal. ",
             "type": str.lower,
-            "default" : "normal",
+            "default" : "lognormal",
             "choices" : ImageScaler.posterior_dict.keys(),
         }
     ),
@@ -98,7 +88,9 @@ args_and_kwargs = (
         (
             "--space-group",
         ),{
-            "help": "Use the specified space group instead of P1.",
+            "help": "The space group to merge in. By default, that of --reference-mtz if given, else the one the "
+                    "inputs record (MTZ and DIALS files; CrystFEL streams record none, so they need this or "
+                    "--reference-mtz).",
             "type": str,
             "default" : None,
         }
@@ -137,8 +129,8 @@ args_and_kwargs = (
         (
             "--posterior-init-file",
         ),{
-            "help": "A `.keras` model file from which to initialize the intensity or structure factors weights.",
-            "type": str,
+            "help": "A saved abismal model (`epoch_N.pt`) from which to initialize the intensity or structure factors weights.",
+            "type": Path,
             "default": None,
         }
     ),
@@ -147,8 +139,8 @@ args_and_kwargs = (
         (
             "--scale-init-file",
         ),{
-            "help": "A `.keras` model file from which to initialize the scale model weights.",
-            "type": str,
+            "help": "A saved abismal model (`epoch_N.pt`) from which to initialize the scale model weights.",
+            "type": Path,
             "default": None,
         }
     ),
