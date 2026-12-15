@@ -144,7 +144,8 @@ class DataManager:
             num_cpus=None, separate=False, wavelength=None,
             test_fraction=0., separate_friedel_mates=False, cell_tol=None, isigi_cutoff=None, 
             shuffle_buffer_size=0, batch_size=100, steps_per_epoch=None, validation_steps=None,
-            epochs=30, ambiguate=False, mtz_metadata=None, holdout_reflections=None, holdout_calibrate=False, seed=None,
+            epochs=30, ambiguate=False, mtz_metadata=None, intensity_key=None, uncertainty_key=None,
+            holdout_reflections=None, holdout_calibrate=False, seed=None,
         ):
         if separate_friedel_mates and separate:
             raise ValueError("Cannot combine --separate-friedel-mates and --separate")
@@ -164,6 +165,9 @@ class DataManager:
         # Explicit MTZ metadata columns, or None to let MTZLoader select the
         # ones from MTZ_METADATA_KEYS that the file actually carries.
         self.mtz_metadata = mtz_metadata
+        # MTZ intensity and uncertainty columns, or None for the loader's choice.
+        self.intensity_key = intensity_key
+        self.uncertainty_key = uncertainty_key
         self.shuffle_buffer_size = shuffle_buffer_size
         self.batch_size = batch_size
         if steps_per_epoch == 0:
@@ -190,6 +194,8 @@ class DataManager:
         return cls(
             inputs = parser.inputs,
             mtz_metadata = _split_metadata_keys(parser.mtz_metadata),
+            intensity_key = getattr(parser, 'intensity_key', None),
+            uncertainty_key = getattr(parser, 'uncertainty_key', None),
             dmin = parser.dmin,
             cell = parser.cell, 
             spacegroup = spacegroup,
@@ -244,6 +250,10 @@ class DataManager:
         # With --separate, the files of group i go to ASU i; otherwise everything is ASU 0.
         asu_ids = [i if self.separate else 0 for i in range(len(groups))]
         data = []
+        if (self.intensity_key or self.uncertainty_key) and not all(_is_mtz_file(f) for f in files):
+            # Streams and DIALS tables have one intensity estimate each; ignoring the
+            # flag silently would leave the user believing they had chosen a column.
+            raise ValueError("--intensity-key and --uncertainty-key apply to MTZ inputs only")
         if all([_is_stream_file(f) for f in files]):
             from abismal.io import StreamLoader
             for asu_id, group in zip(asu_ids, groups):
@@ -294,7 +304,9 @@ class DataManager:
                 for mtz in group:
                     loader = MTZLoader(mtz, dmin=self.dmin, cell=self.cell,
                                        spacegroup=self.spacegroup, asu_id=asu_id,
-                                       metadata_keys=self.mtz_metadata)
+                                       metadata_keys=self.mtz_metadata,
+                                       intensity_key=self.intensity_key,
+                                       sigma_key=self.uncertainty_key)
                     data.append(loader.get_dataset())
             if self.cell is None:
                 self.cell = loader.cell

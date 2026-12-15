@@ -1,6 +1,7 @@
 #/usr/bin/env cctbx.python
 import numpy as np
 import reciprocalspaceship as rs
+from abismal.status import status
 from .loader import DataLoader, make_record, split_by_image
 
 
@@ -97,7 +98,20 @@ class MTZLoader(DataLoader):
         if self.intensity_key is None:
             self.intensity_key = get_first_key_of_type(ds, 'J')
         if self.sigma_key is None:
-            self.sigma_key = get_first_key_of_type(ds, 'Q')
+            # Pair a named intensity with its own uncertainty (IPR -> SIGIPR, I -> SIGI)
+            # rather than whichever standard deviation happens to come first.
+            paired = "SIG" + str(self.intensity_key)
+            if paired in ds and ds[paired].dtype.mtztype == 'Q':
+                self.sigma_key = paired
+            else:
+                self.sigma_key = get_first_key_of_type(ds, 'Q')
+        for flag, key in (("--intensity-key", self.intensity_key), ("--uncertainty-key", self.sigma_key)):
+            if key not in ds:
+                raise ValueError(
+                    f"{self.mtz_file}: {flag} {key} is not a column of this file. "
+                    f"Columns: {', '.join(map(str, ds.columns))}"
+                )
+        status(f"Intensities from {self.intensity_key} and {self.sigma_key} in {self.mtz_file}")
 
 
         ds.compute_dHKL(True).label_absences(True)

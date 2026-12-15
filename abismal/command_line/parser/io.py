@@ -125,4 +125,26 @@ args_and_kwargs=(
             "help": 'Comma-separated list of metadata keys for mtz files. ',
         }
     ),
+
+    (
+        (
+            "--intensity-key",
+        ),{
+            "type": str,
+            "default" : None,
+            "help": 'MTZ column of intensities to merge (e.g. IPR for profile-fitted, I for summation). '
+                    'MTZ inputs only. Default: the first intensity column in the file.',
+        }
+    ),
+
+    (
+        (
+            "--uncertainty-key",
+        ),{
+            "type": str,
+            "default" : None,
+            "help": 'MTZ column of intensity uncertainties (e.g. SIGIPR, SIGI). MTZ inputs only. '
+                    'Default: SIG plus the intensity key if the file has it, else the first standard-deviation column.',
+        }
+    ),
 )
