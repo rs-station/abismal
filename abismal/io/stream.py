@@ -111,10 +111,12 @@ class StreamLoader(StreamLoaderBase):
             # The first five columns are H, K, L, I, SigI; everything after them is the scale model's per-reflection
             # metadata. That must not include the Miller indices: a scale that can depend on which reflection it is
             # trades freely against the reflection's merged intensity (an unidentifiable per-reflection gauge).
+            # Nor the background: CrystFEL estimates it from a few pixels around the spot and subtracts it from I, so
+            # on photon-sparse data it predicts each observation's own error (CuNiR: r(bg, I) = -0.55 within an
+            # image), and a scale that sees it learns to absorb that noise (Rfree .304 vs .206 without it).
             peak_list_columns = [
                 'H', 'K', 'L', 
                 'I', 'SigI', 
-                'background', 
                 's1x', 's1y', 's1z', 
                 'ewald_offset', 'angular_ewald_offset',
                 'ewald_offset_x', 'ewald_offset_y', 'ewald_offset_z',
