@@ -72,8 +72,9 @@ class StreamLoader(StreamLoaderBase):
         SigI = peak_list[:,4]
         metadata = peak_list[:,5:]
 
-        if self.dmin is not None or self.isigi_cutoff is not None:
-            idx = np.ones_like(d, dtype=bool)
+        # CrystFEL can write nan for a sigma (CuNiR 1%: one -nan in 40 GB), and one such row poisons every batch.
+        idx = np.isfinite(I) & np.isfinite(SigI) & (SigI > 0) & np.isfinite(metadata).all(-1)
+        if self.dmin is not None or self.isigi_cutoff is not None or not idx.all():
             if self.dmin is not None:
                 idx &= d >= self.dmin
             if self.isigi_cutoff is not None:

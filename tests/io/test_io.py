@@ -64,6 +64,30 @@ def test_stream_loader(stills_stream):
         assert np.allclose(r[3], 1.)
 
 
+def test_stream_loader_drops_nonfinite_rows(stills_stream, tmp_path):
+    """CrystFEL can write nan for a sigma; such a row must not reach training, where it makes every loss NaN."""
+    lines = open(stills_stream).read().splitlines(keepends=True)
+    out, bad, inref = [], 0, False
+    for line in lines:
+        if line.startswith("   h    k    l"):
+            inref = True
+        elif line.startswith("End of reflections"):
+            inref = False
+        elif inref and bad < 2:
+            f = line.split()
+            f[4] = "-nan" if bad == 0 else "0.00"
+            line = " ".join(f) + "\n"
+            bad += 1
+        out.append(line)
+    broken = tmp_path / "broken.stream"
+    broken.write_text("".join(out))
+    clean = sum(len(r[0]) for r in StreamLoader(stills_stream, wavelength=1.).get_dataset(num_cpus=1))
+    records = list(StreamLoader(str(broken), wavelength=1.).get_dataset(num_cpus=1))
+    assert sum(len(r[0]) for r in records) == clean - 2
+    for r in records:
+        assert np.isfinite(r[5]).all() and np.isfinite(r[6]).all() and (r[6] > 0).all()
+
+
 @pytest.mark.timeout(300)
 def test_stream_loader_parallel_matches_serial(stills_stream):
     """ Parsing in parallel must give the same images, in the same order """
