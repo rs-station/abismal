@@ -1,7 +1,6 @@
 import numpy as np
-import tensorflow as tf
-import tf_keras as tfk
-from tensorflow_probability import stats as tfs
+import torch
+from abismal import tracking
 
 
 class RunningMoments:
@@ -28,110 +27,105 @@ class RunningMoments:
     @property
     def std(self):
         return np.sqrt(self.var)
+class Standardize(torch.nn.Module):
+    """
+    Standardize the last axis of its input with running (Welford) moments that
+    accumulate while training and are frozen thereafter.
 
-class Standardize(tfk.layers.Layer):
-    def __init__(self, center=True, max_counts=np.inf, epsilon=1e-6):
+    The moments are buffers: they are saved with the model and moved with it,
+    but no optimizer touches them.
+    """
+    def __init__(self, units, center=True, max_counts=np.inf, epsilon=1e-6):
         super().__init__()
+        self.units = units
         self.epsilon = epsilon
         self.center = center
         self.max_counts = max_counts
-
-    def build(self, shape):
-        mom_shape = [1] * len(shape)
-        mom_shape[-1] = shape[-1]
-        reduce_dims = list(range(len(shape)-1))
-        self.reduce_dims = reduce_dims
-        self.axis_size = shape[-1]
-
-        self.mean = self.add_weight(
-            shape=mom_shape,
-            initializer='zeros',
-            dtype=tf.float32,
-            trainable=False,
-            name='mean',
-        )
-        self.m2= self.add_weight(
-            shape=mom_shape,
-            initializer='zeros',
-            dtype=tf.float32,
-            trainable=False,
-            name='mean',
-        )
-        self.count = self.add_weight(
-            shape=(),
-            initializer='zeros',
-            dtype=tf.float32,
-            trainable=False,
-            name='count',
-        )
+        self.register_buffer('mean', torch.zeros(units))
+        self.register_buffer('m2', torch.zeros(units))
+        self.register_buffer('count', torch.zeros(()))
+        # A tensor rather than a Python bool so that StandardizationFreezer can
+        # flip it mid-training without recompiling a compiled train step.
+        self.register_buffer('frozen', torch.zeros((), dtype=torch.bool))
 
     @property
-    def count_float(self):
-        return tf.cast(self.count, self.mean.dtype)
+    def flat_mean(self):
+        return self.mean
+
+    @property
+    def flat_std(self):
+        return self.std
 
     @property
     def std(self):
-        return tf.sqrt(self.var)
+        return torch.sqrt(self.var)
 
     @property
     def var(self):
-        m2 = tf.clip_by_value(self.m2, self.epsilon, np.inf)
-        return m2 / self.count_float
-
-    def update(self, x):
-        k = tf.reduce_sum(tf.ones_like(x)) / self.axis_size
-        self.count.assign_add(k)
-        diff = x - self.mean
-        new_mean = self.mean + \
-            tf.reduce_sum(diff, axis=self.reduce_dims, keepdims=True) / self.count
-        self.mean.assign(new_mean)
-        diff *= (x - self.mean)
-        self.m2.assign(
-            self.m2 + tf.reduce_sum(diff, axis=self.reduce_dims, keepdims=True)
+        # Before any data the moments say nothing, so standardize by mean 0 and
+        # variance 1 -- the identity -- rather than divide by count = 0, which made
+        # every input exactly zero and an untrained model's output meaningless
+        # (NaN after an RMS-normalized layer). Training never sees this: the first
+        # forward pass updates the moments before using them.
+        return torch.where(
+            self.count > 0,
+            self.m2.clamp_min(self.epsilon) / self.count,
+            torch.ones_like(self.m2),
         )
+
+    @torch.no_grad()
+    def update(self, x, rows=None):
+        """
+        Fold the rows of `x`, shape (n, units), into the running moments: those `rows` (bool, n) selects, if given, so
+        that an image the stream has already shown is not counted again.
+        """
+        x = x.reshape(-1, self.units)
+        w = torch.ones(x.shape[0], 1, dtype=x.dtype, device=x.device) if rows is None else rows.reshape(-1, 1).to(x.dtype)
+        k = w.sum()
+        # Gate every write on `frozen` instead of branching in Python, which
+        # would be read once when a compiled step is traced and never again.
+        live = ~self.frozen
+        count = torch.where(live, self.count + k, self.count)
+        diff = x - self.mean
+        new_mean = self.mean + (w * diff).sum(0) / count.clamp_min(1.)
+        m2 = self.m2 + (w * diff * (x - new_mean)).sum(0)
+        self.count.copy_(count)
+        self.mean.copy_(torch.where(live, new_mean, self.mean))
+        self.m2.copy_(torch.where(live, m2, self.m2))
 
     def standardize(self, data):
         if self.center:
-            return (data - self.mean) / self.std
-        return data / self.std
+            return (data - self.flat_mean) / self.flat_std
+        return data / self.flat_std
 
-    def call(self, data, training=True):
-        if self.max_counts > self.max_counts:
-             training = False
+    def forward(self, data, training=True, rows=None):
         if training:
-            self.update(data)
+            self.update(data, rows)
         return self.standardize(data)
+def _counted_rows(inputs):
+    """The rows to fold into the moments: new to the stream, and not held out of training (context weight 0)."""
+    rows = inputs.first_pass
+    context = getattr(inputs, 'context_weight', None)
+    if context is None:
+        return rows
+    held_in = context.reshape(-1) > 0
+    return held_in if rows is None else rows.reshape(-1).bool() & held_in
+class StandardizeMetadata(Standardize):
+    def __init__(self, units, max_counts=np.inf, epsilon=1e-6, **kwargs):
+        kwargs.pop('center', None)
+        super().__init__(units, center=True, max_counts=max_counts, epsilon=epsilon)
 
+    def forward(self, inputs, training=None):
+        metadata_out = super().forward(inputs.metadata, training=training, rows=_counted_rows(inputs))
+        return inputs._replace(metadata=metadata_out)
+class StandardizeIntensities(Standardize):
+    def __init__(self, units=1, max_counts=np.inf, epsilon=1e-6, **kwargs):
+        kwargs.pop('center', None)
+        super().__init__(units, center=False, max_counts=max_counts, epsilon=epsilon)
 
-
-if __name__=="__main__":
-    l = 15
-    d = 5
-    batches = 5
-    x = np.exp(np.random.normal(0., 1., size=(l, d)))
-    w = np.exp(np.random.normal(0., 1., size=(l, d)))
-    #x = np.arange(l)[...,None] * np.ones((l, d))
-    x = x.astype('float32')
-    n = RunningMoments()
-    s = Standardize()
-    for batch in np.split(x, batches):
-        n.update(batch)
-        s(batch)
-        assert np.allclose(n.mean, s.mean)
-        assert np.allclose(n.var, s.var)
-        assert np.allclose(n.std, s.std)
-    assert np.allclose(n.mean, x.mean(-2, keepdims=True))
-    assert np.allclose(n.std, x.std(-2, keepdims=True))
-
-    #Test weighted mean
-  
-    n = RunningMoments()
-    s = Standardize()
-    for batch,weights in zip(np.split(x, batches), np.split(w, batches)):
-        n.update(batch, weights=weights)
-    weighted_mean = np.average(x, axis=-2, weights=w, keepdims=True)
-    weighted_variance = np.average(np.square(x - weighted_mean), axis=-2, weights=w, keepdims=True)
-    weighted_stddev = np.sqrt(weighted_variance)
-
-    assert np.allclose(n.mean, weighted_mean)
-    assert np.allclose(n.std, weighted_stddev)
+    def forward(self, inputs, training=None):
+        iout = super().forward(inputs.iobs, training=training, rows=_counted_rows(inputs))
+        sigout = self.standardize(inputs.sigiobs)
+        tracking.add_metric(self.mean.squeeze(), "Imean")
+        tracking.add_metric(self.std.squeeze(), "Istd")
+        return inputs._replace(iobs=iout, sigiobs=sigout)

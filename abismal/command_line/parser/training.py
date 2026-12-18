@@ -7,7 +7,7 @@ args_and_kwargs = (
         (
             "--mc-samples",
         ),{
-            "help": "The number of monte carlo samples used to estimate gradients with default 256.",
+            "help": "The number of monte carlo samples used to estimate gradients with default 32.",
             "default": 32,
             "type": int,
         }
@@ -17,8 +17,10 @@ args_and_kwargs = (
         (
             "--steps-per-epoch",
         ),{
-            "help": "Optional set the number of gradient steps in an epoch dictating how often output will be saved.",
-            "default": None,
+            "help": "The number of gradient steps in an epoch, which dictates how often output is saved. "
+                    "Pass 0 for one pass over the data per epoch, which makes "
+                    "epoch length scale with dataset size. The default is 1000.",
+            "default": 1000,
             "type": int,
         }
     ),
@@ -45,26 +47,6 @@ args_and_kwargs = (
 
     (
         (
-            "--sample-reflections-per-image",
-        ),{
-            "help": "Optionally subsample the reflections going into the encoder. This can decrease memory usage."
-                    "By default use all reflections.",
-            "default": None,
-            "type": int,
-        }
-    ),
-
-    (
-        (
-            "--test-fraction",
-        ),{
-            "help": "The fraction of images reserved for validation with default 0.01.",
-            "default": 0.10, "type": float,
-        }
-    ),
-
-    (
-        (
             "--shuffle-buffer-size",
         ),{
             "help": "The size of the shuffle buffer which randomizes the training data with default 10_000.",
@@ -77,7 +59,7 @@ args_and_kwargs = (
         (
             "--batch-size",
         ),{
-            "help": "The size (number of images) in each training batch",
+            "help": "The size (number of images) in each training batch with default 100.",
             "default": 100,
             "type": int,
         }
@@ -101,4 +83,16 @@ args_and_kwargs = (
         }
     ),
 
+    (
+        (
+            "--holdout-reflections",
+        ),{
+            "help": "Hold this fraction of every image's reflections out of training, default 0.01. They are the "
+                    "validation set, and the Ev11 error model's a and b are fitted to them alone; they train nothing "
+                    "else. Every image still contributes to the merge. 0 turns this off, which needs "
+                    "--fix-error-model or --error-model none.",
+            "default": 0.01,
+            "type": float,
+        }
+    ),
 )
