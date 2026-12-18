@@ -1,6 +1,14 @@
 """
-Estimate cchalf from abismal output.
+Estimate cchalf from abismal output. Deprecated: use the CC1/2 tables abismal writes every epoch
+(asu_<id>_epoch_<n>_cchalf.csv; plot or print them with abismal.plot_cchalf).
 """
+
+DEPRECATION = (
+    "abismal.cchalf is deprecated and will be removed. Its two halves are retrained starting from the posterior "
+    "fitted to all the data, so they are not independent and CC1/2 comes out too high (worst at high resolution). "
+    "abismal already writes CC1/2 from two independent halves of the images every epoch, in "
+    "asu_<id>_epoch_<n>_cchalf.csv and asu_<id>_final_cchalf.csv; use 'abismal.plot_cchalf OUTPUT_DIR --print'."
+)
 
 def freeze_all_but_posterior(model):
     """
@@ -69,6 +77,8 @@ def main(args=None):
              "that support it natively and float32 elsewhere, whatever the model was trained with.",
     )
     parser = parser.parse_args(args)
+    import warnings
+    warnings.warn(DEPRECATION, FutureWarning, stacklevel=2)
     check_model_file(parser.model_file)
 
     from abismal.device import select_device, configure, resolve_compile, resolve_precision
