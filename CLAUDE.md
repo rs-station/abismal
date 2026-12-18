@@ -81,9 +81,8 @@ grep -H -E '^R(work|free)=' merge/torchref_*/stdout.txt
   model. Use it for light/dark or other paired data where you want difference maps.
 - Refinement during training refines ASU 0 only, and difference maps are phased with that model.
 - Give every data set identical settings, and refine all outputs with the same protocol and free set.
-- The inputs are currently read one after the other, so with the default shuffle buffer the outputs depend on
-  input order (the first input refines worse, with a lower Wilson B). Set `--shuffle-buffer-size` to at least
-  the total number of images so that every batch mixes all inputs.
+- The inputs' images are interleaved in proportion to file size, so the outputs do not depend on input order.
+  The one exception: every ASU uses the first input's unit cell.
 
 ## Practical notes
 

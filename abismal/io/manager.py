@@ -1,4 +1,5 @@
 from itertools import chain
+import os
 from reciprocalspaceship.decorators import spacegroupify,cellify
 from abismal.io.pipeline import ImageCache, BatchStream
 import logging
@@ -64,6 +65,25 @@ def read_file_list(path):
     if not files:
         raise ValueError(f"{path} lists no reflection files.")
     return files
+
+
+def interleave(iterables, weights):
+    """
+    Merge `iterables` into one stream, taking from each in proportion to its weight: the next element always comes
+    from the iterable furthest behind its share. An exhausted iterable drops out and the others carry on.
+    """
+    iters = [iter(it) for it in iterables]
+    emitted = [0] * len(iters)
+    active = [i for i in range(len(iters)) if weights[i] > 0]
+    while active:
+        i = min(active, key=lambda k: (emitted[k] + 1) / weights[k])
+        try:
+            item = next(iters[i])
+        except StopIteration:
+            active.remove(i)
+            continue
+        emitted[i] += 1
+        yield item
 
 def input_groups(inputs, separate=False):
     """
@@ -269,7 +289,7 @@ class DataManager:
                     )
                     if self.cell is None:
                         self.cell = loader.cell
-                    data.append(loader.get_dataset(num_cpus=self.num_cpus))
+                    data.append((asu_id, loader.get_dataset(num_cpus=self.num_cpus)))
 
         elif all([_is_dials_file(f) for f in files]):
             # Checked before the loader, not inside it. dxtbx is imported several
@@ -295,7 +315,7 @@ class DataManager:
                     expt_files, refl_files, self.spacegroup, self.cell, self.dmin, asu_id=asu_id,
                     cell_tol=self.cell_tol, isigi_cutoff=self.isigi_cutoff,
                 )
-                data.append(loader.get_dataset(num_cpus=self.num_cpus))
+                data.append((asu_id, loader.get_dataset(num_cpus=self.num_cpus)))
             if self.cell is None:
                 self.cell = loader.cell
         elif all([_is_mtz_file(f) for f in files]):
@@ -307,7 +327,7 @@ class DataManager:
                                        metadata_keys=self.mtz_metadata,
                                        intensity_key=self.intensity_key,
                                        sigma_key=self.uncertainty_key)
-                    data.append(loader.get_dataset())
+                    data.append((asu_id, loader.get_dataset()))
             if self.cell is None:
                 self.cell = loader.cell
 
@@ -335,7 +355,15 @@ class DataManager:
         if self.separate_friedel_mates:
             self.num_asus = 2
 
-        data = chain.from_iterable(data)
+        if self.separate and len(groups) > 1:
+            # Interleave the ASUs' images in proportion to their inputs' sizes. Chained, every pass would train on
+            # all of input 1 and then all of input 2, longer stretches than any shuffle buffer mixes, and anything
+            # set early (the frozen input standardization, the first observation counts) would come from input 1
+            # alone: the outputs then depended on the order of the inputs.
+            weights = [sum(os.path.getsize(f) for f in group) or 1 for group in groups]
+            data = interleave([chain.from_iterable([g for a, g in data if a == i]) for i in asu_ids], weights)
+        else:
+            data = chain.from_iterable(g for _, g in data)
         if self.ambiguate:
             from abismal.io.ambiguation import Ambiguator
             amb = Ambiguator.from_symmetry(self.cell, self.spacegroup)
