@@ -15,8 +15,11 @@ class MtzSaver(Callback):
     the online merge) CC½ beside it, and a line of the same in the log. After training, writes asu_<id>_final.mtz
     from the final model, cut where CC½ first falls below `final_cchalf` (if it is not None).
     """
-    def __init__(self, output_directory, reference_mtz=None, dmin=None, final_cchalf=None, *args, **kwargs):
+    def __init__(self, output_directory, reference_mtz=None, dmin=None, final_cchalf=None, *args,
+                 final_cchalf_method='pearson', **kwargs):
         self.final_cchalf = final_cchalf if final_cchalf else None
+        # Which CC½ the final cut is found on: Pearson's (cchalf) or Spearman's (cchalf_spearman).
+        self.final_cchalf_method = final_cchalf_method
         self.reference_mtz = reference_mtz
         if self.reference_mtz is not None:
             self.reference_mtz = rs.read_mtz(str(reference_mtz))
@@ -130,7 +133,8 @@ class MtzSaver(Callback):
             to_frame(table, overall).to_csv(f"{self.output_directory}/asu_{asu_id}_{tag}_{suffix}.csv",
                                             index=False, float_format='%.5g')
             where = f"Epoch {epoch + 1}, " if epoch is not None else ("Final, " if tag == "final" else "")
-            logger.info(where + summary(table, asu_id, self.final_cchalf if d is None else None, overall))
+            logger.info(where + summary(table, asu_id, self.final_cchalf if d is None else None, overall,
+                                        method=self.final_cchalf_method))
 
     def final_dmin(self, asu_id):
         """
@@ -142,14 +146,15 @@ class MtzSaver(Callback):
         if self.model.surrogate_posterior.online_merge is None:
             return None, "no online merge to measure CC1/2 with; not cut"
         thr = self.final_cchalf
-        d, why = cchalf_cutoff(self.shell_table(asu_id), thr)
+        d, why = cchalf_cutoff(self.shell_table(asu_id), thr, self.final_cchalf_method)
         if why == 'unmeasured':
             return None, "CC1/2 could not be measured; not cut"
         if why == 'lowest':
             return None, f"CC1/2 is below {thr:g} even in the lowest shell; not cut"
         if d is None or (self.dmin is not None and d <= self.dmin):
             return None, f"CC1/2 stays at or above {thr:g} to dmin; not cut"
-        return d, f"cut at {d:.2f} A, where CC1/2 falls to {thr:g}"
+        label = "CC1/2" if self.final_cchalf_method == 'pearson' else "Spearman CC1/2"
+        return d, f"cut at {d:.2f} A, where {label} falls to {thr:g}"
 
     def save_final(self):
         """Write asu_<id>_final.mtz from the final model, cut at CC½ ≥ final_cchalf."""

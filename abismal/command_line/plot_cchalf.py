@@ -27,6 +27,8 @@ def parse_args(argv=None):
                    help="The epoch to plot (default the latest); earlier ones are drawn faintly.")
     p.add_argument("--threshold", type=float, default=0.3,
                    help="CC½ to mark and to find the cutoff at (default 0.3, as --final-cchalf); 0 for none.")
+    p.add_argument("--method", choices=["pearson", "spearman"], default="pearson",
+                   help="Which CC½ to find the cutoff on, as --final-cchalf-method (default pearson).")
     p.add_argument("--no-statistics", dest="statistics", action="store_false",
                    help="CC½ alone, without the completeness and multiplicity panels.")
     p.add_argument("-o", "--output", default=None,
@@ -61,7 +63,7 @@ def main(argv=None):
     args = parse_args(argv)
     tables = load(args.path, args.asu_id)
     from abismal.merging.shell_plots import shells_figure
-    from abismal.merging.statistics import cchalf_cutoff
+    from abismal.merging.statistics import cchalf_cutoff, CCHALF_COLUMNS
     import numpy as np
     figure = None
     if args.output is None:
@@ -69,18 +71,21 @@ def main(argv=None):
         figure = plt.figure
     try:
         fig = shells_figure(tables, threshold=args.threshold, epoch=args.epoch, statistics=args.statistics,
-                            figure=figure)
+                            figure=figure, method=args.method)
     except ValueError as e:
         raise SystemExit(str(e))
     epoch = max(tables) if args.epoch is None else args.epoch
     t = tables[epoch]
-    if 'cchalf' in t and args.threshold:
-        d, why = cchalf_cutoff({k: np.asarray(t[k], float) for k in ('dmax', 'dmin', 'cchalf')}, args.threshold)
+    key = CCHALF_COLUMNS[args.method]
+    if key in t and args.threshold:
+        d, why = cchalf_cutoff({k: np.asarray(t[k], float) for k in ('dmax', 'dmin', key)}, args.threshold,
+                               args.method)
         where = {'cut': f"{d:.2f} A" if d is not None else "", 'edge': "the edge of the data",
                  'lowest': "nowhere (below it in the lowest shell)", 'unmeasured': "unmeasured"}[why]
         from abismal.merging.shell_plots import table_name
         name = table_name(t, epoch)
-        print(f"{name[0].upper() + name[1:]}: CC1/2 >= {args.threshold:g} to {where}")
+        label = "CC1/2" if args.method == 'pearson' else "Spearman CC1/2"
+        print(f"{name[0].upper() + name[1:]}: {label} >= {args.threshold:g} to {where}")
     if args.print_table:
         import pandas as pd
         with pd.option_context('display.width', 200, 'display.max_columns', 30):

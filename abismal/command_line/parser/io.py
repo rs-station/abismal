@@ -78,6 +78,19 @@ args_and_kwargs=(
 
     (
         (
+            "--final-cchalf-method",
+        ),{
+            "choices": ["pearson", "spearman"],
+            "default": "pearson",
+            "help": "Which CC1/2 --final-cchalf is applied to. Both are written to the per-epoch tables: Pearson's "
+                    "(cchalf, the conventional one) and Spearman's rank correlation (cchalf_spearman), which a few "
+                    "outlying reflections cannot drag up or down. Spearman's runs below Pearson's where there is "
+                    "signal, so the same threshold cuts a little earlier. Default pearson.",
+        }
+    ),
+
+    (
+        (
             "--separate",
         ),{
         "help": "Merge each input into its own ASU and output file: each .stream or .mtz file, each .expt/.refl "

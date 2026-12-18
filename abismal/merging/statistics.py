@@ -13,6 +13,21 @@ anomalous completeness is the fraction of acentric pairs with both mates observe
 """
 import numpy as np
 
+# The shell-table column holding each kind of CC½, for choosing which one the final output is cut on.
+CCHALF_COLUMNS = {'pearson': 'cchalf', 'spearman': 'cchalf_spearman'}
+
+
+def _ranks(x):
+    """Ranks 0..n-1 of `x` (ties, which half means of real data almost never have, broken by position)."""
+    r = np.empty(len(x))
+    r[np.argsort(x, kind='stable')] = np.arange(len(x))
+    return r
+
+
+def spearman(x, y):
+    """Spearman's rank correlation: Pearson's on the ranks, so a few extreme values cannot dominate it."""
+    return np.corrcoef(_ranks(x), _ranks(y))[0, 1]
+
 
 def _numpy(x):
     return x.detach().cpu().numpy() if hasattr(x, 'detach') else np.asarray(x)
@@ -33,7 +48,8 @@ def shell_table(rac, asu_id, seen, nbins=20, dmin=None, counts=None, halves=None
     """
     A dict of per-shell arrays for one ASU: dmax, dmin, n_possible, n_obs, completeness, and, for anomalous data,
     n_anom_possible, n_anom_obs, anom_completeness; multiplicity if `counts` (observations per reflection) is given;
-    and n, cchalf, ccstar, w, ccanomhalf, n_anom if `halves` (2, reflections) half-data means are given.
+    and n, cchalf, cchalf_spearman, ccstar, w, ccanomhalf, n_anom if `halves` (2, reflections) half-data means are
+    given. cchalf is Pearson's correlation of the halves, cchalf_spearman Spearman's; CC* and w are from Pearson's.
 
     `seen` is a boolean per reflection of the whole collection. Reflections past `dmin` are left out: the ASU may
     extend beyond it for the reindexing operators.
@@ -68,6 +84,7 @@ def shell_table(rac, asu_id, seen, nbins=20, dmin=None, counts=None, halves=None
         both = np.isfinite(halves).all(0)
         t['n'] = np.zeros(nbins, dtype=int)
         t['cchalf'] = np.full(nbins, np.nan)
+        t['cchalf_spearman'] = np.full(nbins, np.nan)
         t['n_anom'] = np.zeros(nbins, dtype=int)
         t['ccanomhalf'] = np.full(nbins, np.nan)
 
@@ -96,6 +113,7 @@ def shell_table(rac, asu_id, seen, nbins=20, dmin=None, counts=None, halves=None
             t['n'][k] = len(rb)
             if len(rb) > 2:
                 t['cchalf'][k] = np.corrcoef(halves[0, rb], halves[1, rb])[0, 1]
+                t['cchalf_spearman'][k] = spearman(halves[0, rb], halves[1, rb])
             if anomalous:
                 mb = m[both[r]]
                 keep = (mb > rb) & (mb >= 0)
@@ -154,14 +172,15 @@ def overall(table):
     return out
 
 
-def cchalf_cutoff(table, threshold):
+def cchalf_cutoff(table, threshold, method='pearson'):
     """
-    The resolution at which CC½ first falls below `threshold`, going out from low resolution, interpolated linearly
+    The resolution at which CC½ (`method` 'pearson' or 'spearman', see CCHALF_COLUMNS) first falls below
+    `threshold`, going out from low resolution, interpolated linearly
     in q = 1/d² between the middles of the last shell above it and the first below; and why: 'cut', or, with None,
     'edge' (it never falls below it), 'lowest' (the lowest measured shell already does, so there is nothing sensible
     to cut at) or 'unmeasured' (no shell has a CC½).
     """
-    cc = table.get('cchalf')
+    cc = table.get(CCHALF_COLUMNS[method])
     if cc is None or not np.isfinite(cc).any():
         return None, 'unmeasured'
     qc = 0.5 * (1. / table['dmax'] ** 2 + 1. / table['dmin'] ** 2)
@@ -180,10 +199,11 @@ def cchalf_cutoff(table, threshold):
     return None, 'edge'
 
 
-def summary(table, asu_id, cutoff_threshold=None, overall_stats=None):
+def summary(table, asu_id, cutoff_threshold=None, overall_stats=None, method='pearson'):
     """
     One line for the log: overall and outer-shell completeness, multiplicity and CC½. `overall_stats` (from
     `overall_table`) gives the overall values; without it they are summed from the shells, with no overall CC½.
+    `method` is the CC½ the cutoff is found on.
     """
     o = overall(table) if overall_stats is None else overall_stats
     lo = np.nanmax(table['dmax'])
@@ -199,10 +219,13 @@ def summary(table, asu_id, cutoff_threshold=None, overall_stats=None):
     outer = f"outer shell {table['dmax'][last]:.2f}-{table['dmin'][last]:.2f} A: completeness {100 * table['completeness'][last]:.1f}%"
     if 'cchalf' in table and np.isfinite(table['cchalf'][last]):
         outer += f", CC1/2 {table['cchalf'][last]:.3f}"
+        if 'cchalf_spearman' in table and np.isfinite(table['cchalf_spearman'][last]):
+            outer += f" (Spearman {table['cchalf_spearman'][last]:.3f})"
     parts.append(outer)
-    if cutoff_threshold is not None and 'cchalf' in table:
-        d, why = cchalf_cutoff(table, cutoff_threshold)
+    if cutoff_threshold is not None and CCHALF_COLUMNS[method] in table:
+        d, why = cchalf_cutoff(table, cutoff_threshold, method)
         text = {'cut': f"to {d:.2f} A" if d is not None else "", 'edge': "to the edge",
                 'lowest': "nowhere (below it in the lowest shell)", 'unmeasured': "unmeasured"}[why]
-        parts.append(f"CC1/2 >= {cutoff_threshold:g} {text}")
+        label = "CC1/2" if method == 'pearson' else "Spearman CC1/2"
+        parts.append(f"{label} >= {cutoff_threshold:g} {text}")
     return "; ".join(parts)

@@ -232,10 +232,22 @@ def _final_cchalf(args, default=0.3):
         return default
 
 
-def _draw_cchalf(ax, tables, threshold=0.3):
+def _final_cchalf_method(args, default='pearson'):
+    """The --final-cchalf-method the job was started with (which CC½ its final output is cut on)."""
+    value = default
+    args = [str(a) for a in (args or ())]
+    for i, a in enumerate(args):
+        if a == '--final-cchalf-method' and i + 1 < len(args):
+            value = args[i + 1]
+        elif a.startswith('--final-cchalf-method='):
+            value = a.split('=', 1)[1]
+    return value if value in ('pearson', 'spearman') else default
+
+
+def _draw_cchalf(ax, tables, threshold=0.3, method='pearson'):
     """CC½ against resolution; see abismal.merging.shell_plots.draw_cchalf, which `abismal.plot_cchalf` uses too."""
     from abismal.merging.shell_plots import draw_cchalf
-    return draw_cchalf(ax, tables, threshold)
+    return draw_cchalf(ax, tables, threshold, method=method)
 
 
 def _draw_peaks(ax, peak_data):
@@ -868,7 +880,7 @@ class AbismalRunner:
 
         with _FIGURE_LOCK:
             fig = Figure(figsize=(7.5, 3.6))
-            _draw_cchalf(fig.subplots(), tables, _final_cchalf(self.args))
+            _draw_cchalf(fig.subplots(), tables, _final_cchalf(self.args), _final_cchalf_method(self.args))
             fig.tight_layout()
             self._show_figure(self.cchalf_widget, fig)
         self._cchalf_signature = signature

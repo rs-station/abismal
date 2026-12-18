@@ -103,13 +103,14 @@ def _legend(ax, outside):
         ax.legend(fontsize='small', framealpha=0.85)
 
 
-def draw_cchalf(ax, tables, threshold=0.3, epoch=None, legend_outside=True):
+def draw_cchalf(ax, tables, threshold=0.3, epoch=None, legend_outside=True, method='pearson'):
     """
     CC½ against resolution, {epoch: DataFrame}. `epoch` (default the latest) in colour, with CCanom½ dashed for
     anomalous data; the epochs before it as faint grey lines, to show it converging. A dotted line marks `threshold`
-    (the --final-cchalf the final output is cut at), and a vertical one where CC½ falls to it.
+    (the --final-cchalf the final output is cut at), and a vertical one where CC½ (`method`, as
+    --final-cchalf-method) falls to it. Spearman's CC½, where the table has it, is drawn thin beside Pearson's.
     """
-    from abismal.merging.statistics import cchalf_cutoff
+    from abismal.merging.statistics import cchalf_cutoff, CCHALF_COLUMNS
 
     tables = {e: t for e, t in tables.items() if 'cchalf' in t}
     if not tables:
@@ -127,19 +128,25 @@ def draw_cchalf(ax, tables, threshold=0.3, epoch=None, legend_outside=True):
     q = q_mid(t)
     ax.plot(q, t['cchalf'], color='C0', lw=2, marker='o', ms=3, zorder=3,
             label=_with_overall(f'CC½, {table_name(t, latest)}', overall_stat(t, 'cchalf'), '{:.3f}'))
+    if 'cchalf_spearman' in t and np.isfinite(np.asarray(t['cchalf_spearman'], float)).any():
+        ax.plot(q, t['cchalf_spearman'], color='C0', lw=1, ls=':', marker='.', ms=3, zorder=3,
+                label=_with_overall(f'CC½ (Spearman), {table_name(t, latest)}', overall_stat(t, 'cchalf_spearman'),
+                                    '{:.3f}'))
     if 'ccanomhalf' in t and np.isfinite(np.asarray(t['ccanomhalf'], float)).any():
         ax.plot(q, t['ccanomhalf'], color='C3', lw=1.5, ls='--', marker='o', ms=3, zorder=3,
                 label=_with_overall(f'CCanom½, {table_name(t, latest)}', overall_stat(t, 'ccanomhalf'), '{:.3f}'))
-    if threshold:
-        ax.axhline(threshold, color='0.4', ls=':', lw=1, label=f'CC½ = {threshold:g}')
-        d, _ = cchalf_cutoff({k: np.asarray(t[k], float) for k in ('dmax', 'dmin', 'cchalf')}, threshold)
+    key = CCHALF_COLUMNS[method]
+    if threshold and key in t:
+        label = 'CC½' if method == 'pearson' else 'Spearman CC½'
+        ax.axhline(threshold, color='0.4', ls=':', lw=1, label=f'{label} = {threshold:g}')
+        d, _ = cchalf_cutoff({k: np.asarray(t[k], float) for k in ('dmax', 'dmin', key)}, threshold, method)
         if d is not None:
             ax.axvline(1. / d ** 2, color='0.4', ls=':', lw=1)
             ax.annotate(f'{d:.2f} Å', (1. / d ** 2, 0.), xycoords=('data', 'axes fraction'), xytext=(3, 3),
                         textcoords='offset points', va='bottom', fontsize='small', color='0.3')
     resolution_axis(ax, t)
     ax.set_ylabel('CC')
-    values = np.concatenate([np.asarray(t[k], float) for k in ('cchalf', 'ccanomhalf') if k in t])
+    values = np.concatenate([np.asarray(t[k], float) for k in ('cchalf', 'cchalf_spearman', 'ccanomhalf') if k in t])
     lowest = np.nanmin(values) if np.isfinite(values).any() else 0.
     ax.set_ylim(min(-0.05, lowest - 0.05), 1.05)
     _legend(ax, legend_outside)
@@ -173,7 +180,7 @@ def draw_multiplicity(ax, table, legend_outside=True):
     _legend(ax, legend_outside)
 
 
-def shells_figure(tables, threshold=0.3, epoch=None, statistics=True, figure=None):
+def shells_figure(tables, threshold=0.3, epoch=None, statistics=True, figure=None, method='pearson'):
     """
     A figure of CC½ against resolution, with completeness and multiplicity beside it if `statistics`. Panels whose
     columns the tables lack (CC½ without the online merge, multiplicity without observation counts) are left out.
@@ -201,7 +208,7 @@ def shells_figure(tables, threshold=0.3, epoch=None, statistics=True, figure=Non
     axes = np.atleast_1d(fig.subplots(1, len(panels)))
     for ax, panel in zip(axes, panels):
         if panel == 'cchalf':
-            draw_cchalf(ax, tables, threshold, epoch, legend_outside=False)
+            draw_cchalf(ax, tables, threshold, epoch, legend_outside=False, method=method)
             ax.set_title('CC½')
         elif panel == 'completeness':
             draw_completeness(ax, t, legend_outside=False)
